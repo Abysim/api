@@ -137,7 +137,7 @@
         "exclude": [
             "nfl*",
             "free agenc*",
-            "trade",
+            "trade*",
             "xj",
             "xke",
             "e-type",

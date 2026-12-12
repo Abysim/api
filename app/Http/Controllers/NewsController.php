@@ -402,6 +402,17 @@ class NewsController extends Controller
                 return $models;
             }
 
+            // Google-only queries for word forms crowded out of the main query's 100 results (uk lion: Pope Leo XIV)
+            if ($this->service instanceof FreeNewsService) {
+                foreach ($data['extraGoogleQueries'] ?? [] as $extraWords) {
+                    $accumulateMetrics();
+                    $query = $this->service->generateSearchQuery($extraWords, $data['exclude']);
+                    if (!$this->fetchAndSave($query, $lang, [$species], $models, $consecutiveFailures, true)) {
+                        return $models;
+                    }
+                }
+            }
+
             $accumulateMetrics();
             DailyStat::flushCache();
             gc_collect_cycles();
@@ -495,10 +506,11 @@ class NewsController extends Controller
         string $lang,
         array $speciesKeys,
         array &$models,
-        int &$consecutiveFailures
+        int &$consecutiveFailures,
+        bool $googleOnly = false
     ): bool {
         try {
-            $news = $this->service->getNews($query, $lang);
+            $news = $googleOnly ? $this->service->getNews($query, $lang, true) : $this->service->getNews($query, $lang);
         } catch (NewsCatcherQuotaExceededException $e) {
             Log::error('NewsCatcher API quota exhausted, skipping remaining queries');
             return false;

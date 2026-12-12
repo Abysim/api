@@ -261,6 +261,29 @@ class FreeNewsServiceTest extends TestCase
         $this->assertFalse($result);
     }
 
+    public function test_title_matches_exclude_words_plain_word_does_not_match_inside_longer_word(): void
+    {
+        $this->assertFalse($this->callTitleMatchesExcludeWords('На Поліссі вивчатимуть переміщення та поведінку рисі', ['рис', 'рисом', 'рису', 'риса']));
+        $this->assertFalse($this->callTitleMatchesExcludeWords('Фотопастка зафіксувала рись', ['рис']));
+    }
+
+    public function test_title_matches_exclude_words_plain_word_matches_whole_word(): void
+    {
+        $this->assertTrue($this->callTitleMatchesExcludeWords('Ціни на рис зросли', ['рис']));
+        $this->assertTrue($this->callTitleMatchesExcludeWords('Рис, гречка і пшоно подорожчали', ['рис']));
+    }
+
+    public function test_title_matches_exclude_words_wildcard_matches_word_prefix_only(): void
+    {
+        $this->assertTrue($this->callTitleMatchesExcludeWords('Новий гороскоп на тиждень', ['гороскоп*']));
+        $this->assertFalse($this->callTitleMatchesExcludeWords('Microhoroscope study of lions', ['horoscop*']));
+    }
+
+    public function test_title_matches_exclude_words_wildcard_inside_quoted_phrase(): void
+    {
+        $this->assertTrue($this->callTitleMatchesExcludeWords('Jaguars free agency moves', ['free agenc*']));
+    }
+
     // normalizeTitle (public static)
 
     public function test_normalize_title_converts_to_lowercase(): void
@@ -451,6 +474,20 @@ class FreeNewsServiceTest extends TestCase
         $this->service->getNews('(lion OR lions)');
 
         // Mockery's shouldReceive()->once() expectations above serve as the assertions
+        $this->addToAssertionCount(Mockery::getContainer()->mockery_getExpectationCount());
+    }
+
+    public function test_get_news_google_only_skips_gdelt(): void
+    {
+        config(['services.news.max_enrich' => 0]);
+
+        $this->googleSource->shouldReceive('buildQuery')->once()->andReturn('built-google-query');
+        $this->googleSource->shouldReceive('fetch')->once()->andReturn([]);
+        $this->gdeltSource->shouldNotReceive('buildQuery');
+        $this->gdeltSource->shouldNotReceive('fetch');
+
+        $this->service->getNews('(левеня OR левенята)', 'uk', true);
+
         $this->addToAssertionCount(Mockery::getContainer()->mockery_getExpectationCount());
     }
 

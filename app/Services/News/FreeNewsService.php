@@ -85,7 +85,7 @@ class FreeNewsService implements NewsServiceInterface
         }
     }
 
-    public function getNews(string $query, ?string $lang = null): array
+    public function getNews(string $query, ?string $lang = null, bool $googleOnly = false): array
     {
         $this->resetMetrics();
         $effectiveLang = $lang ?: self::LANG;
@@ -105,14 +105,16 @@ class FreeNewsService implements NewsServiceInterface
             Log::error('GoogleNewsSource error: ' . $e->getMessage());
         }
 
-        Sleep::for(2)->seconds(); // space out GDELT from Google News to reduce rate limits
+        if (!$googleOnly) {
+            Sleep::for(2)->seconds(); // space out GDELT from Google News to reduce rate limits
 
-        try {
-            $gdeltQuery = $this->gdeltSource->buildQuery($apiQuery, $effectiveLang, $excludeCountries, NewsServiceInterface::EXCLUDE_DOMAINS);
-            $articles = array_merge($articles, $this->gdeltSource->fetch($gdeltQuery, $effectiveLang));
-            $this->gdeltRateLimited = $this->gdeltSource->wasRateLimited();
-        } catch (\Throwable $e) {
-            Log::error('GdeltSource error: ' . $e->getMessage());
+            try {
+                $gdeltQuery = $this->gdeltSource->buildQuery($apiQuery, $effectiveLang, $excludeCountries, NewsServiceInterface::EXCLUDE_DOMAINS);
+                $articles = array_merge($articles, $this->gdeltSource->fetch($gdeltQuery, $effectiveLang));
+                $this->gdeltRateLimited = $this->gdeltSource->wasRateLimited();
+            } catch (\Throwable $e) {
+                Log::error('GdeltSource error: ' . $e->getMessage());
+            }
         }
 
         if (empty($articles)) {
@@ -307,10 +309,13 @@ class FreeNewsService implements NewsServiceInterface
         return $excludeWords;
     }
 
+    /** Same matching as NewsController::mapSpecies(): "word" = whole word, "word*" = word prefix. */
     private function titleMatchesExcludeWords(string $title, array $excludeWords): bool
     {
         foreach ($excludeWords as $word) {
-            if (mb_stripos($title, rtrim($word, '*')) !== false) {
+            $pattern = '/(?<![\p{L}\p{N}])' . preg_quote(rtrim($word, '*'), '/')
+                . (str_ends_with($word, '*') ? '' : '(?![\p{L}\p{N}])') . '/iu';
+            if (preg_match($pattern, $title)) {
                 return true;
             }
         }
