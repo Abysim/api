@@ -101,7 +101,7 @@ return [
     ],
 
     'mcp' => [
-        // Exact OAuth redirect URIs a client may register for /mcp (Claude's connector callbacks).
-        'redirect_uris' => array_filter(array_map('trim', explode(',', env('MCP_REDIRECT_URIS', 'https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback')))),
+        // Bearer token for /mcp, sent by the MCP gateway on bot.abysim.com (which does the claude.ai OAuth).
+        'token' => env('MCP_API_TOKEN'),
     ],
 ];

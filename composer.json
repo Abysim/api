@@ -22,7 +22,6 @@
         "jeroen-g/flickr": "^2.2",
         "laravel/framework": "^10.10",
         "laravel/mcp": "^0.4.1",
-        "laravel/passport": "^12.4",
         "laravel/sanctum": "^3.2",
         "laravel/tinker": "^2.8",
         "mpstenson/cloudflare-ai": "^1.0",
