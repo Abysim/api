@@ -55,15 +55,14 @@ class NewsFilterServiceTest extends TestCase
         parent::tearDown();
     }
 
-    public function test_clean_queues_the_button_job_only_for_uncleaned_news_in_review(): void
+    public function test_clean_does_what_the_button_does(): void
     {
         Bus::fake();
         $this->news(1, ['language' => 'en']);
         $this->news(2, ['language' => 'en', 'is_translated' => true, 'publish_title' => 'Лев']);
         $this->news(3, ['is_content_cleaned' => true]);
         $this->news(4, ['status' => 5]);
-        $this->news(5);
-        DB::table('jobs')->insert(['payload' => 'O:3:"Job":1:{s:2:"id";i:5;}']);
+        $this->news(5, ['status' => 10]);
 
         $dry = $this->service->clean([1, 2, 3, 4, 5, 99], false);
         $this->assertFalse($dry['applied']);
@@ -71,8 +70,8 @@ class NewsFilterServiceTest extends TestCase
             '#1 would be cleaned | news 1',
             '#2 would be cleaned, then translated again | Лев',
             '#3 skipped (already cleaned)',
-            '#4 skipped (status 5, not in review)',
-            '#5 skipped (a job is queued)',
+            '#4 would be cleaned | news 4',
+            '#5 skipped (being processed)',
             '#99 not found',
         ], $dry['lines']);
         Bus::assertNothingDispatched();

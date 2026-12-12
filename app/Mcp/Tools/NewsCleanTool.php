@@ -14,7 +14,7 @@ class NewsCleanTool extends BigCatsTool
 {
     protected string $name = 'news_clean';
 
-    protected string $description = 'The 🧹Clean button for up to 20 news ids the user named: queues the same AI cleaning of the article text. A translated article is then translated again from its cleaned original, as with the button. Skips news not in review, already cleaned or with a queued job. Only lists what it would do unless apply is true.';
+    protected string $description = 'The 🧹Clean button for up to 20 news ids the user named: queues the same AI cleaning of the article text. A translated article is then translated again from its cleaned original, as with the button. Skips what the button skips: news already cleaned or being processed. Only lists what it would do unless apply is true.';
 
     public function handle(Request $request, NewsFilterService $service): Response
     {
