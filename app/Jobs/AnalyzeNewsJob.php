@@ -121,10 +121,10 @@ class AnalyzeNewsJob implements ShouldQueue
 
                 $params = [
                     'model' => $model->is_deep
-                        ? ($i > 1 ? 'anthropic/claude-opus-4-8' : 'claude-opus-4-8')
+                        ? ($i > 1 ? 'anthropic/claude-opus-5.5' : 'claude-opus-5-5')
                         : ($i > 1
-                            ? ($isOA ? 'openai/gpt-5.5' : 'gemini-3.1-pro-preview')
-                            : ($isOA ? 'gpt-5.5' : 'gemini-3.1-pro-preview')
+                            ? ($isOA ? 'openai/gpt-6-astra' : 'gemini-3.1-pro-preview')
+                            : ($isOA ? 'gpt-6-astra' : 'gemini-3.1-pro-preview')
                         ),
                 ];
 
@@ -162,7 +162,7 @@ class AnalyzeNewsJob implements ShouldQueue
                     if ($model->is_deep) {
                         $params['max_tokens'] = 128000;
                         $params['provider'] = ['require_parameters' => true];
-                        $params['reasoning'] = ['max_tokens' => 100000];
+                        $params['reasoning'] = ['effort' => 'max'];
                     } elseif ($isOA) {
                         if ($i > 1) {
                             $params['provider'] = ['require_parameters' => true];
@@ -351,7 +351,7 @@ class AnalyzeNewsJob implements ShouldQueue
                         }
                     }
 
-                    if (empty($response->content[1]->text)) {
+                    if (empty($this->anthropicText($response ?? null))) {
                         Log::warning("$model->id: News analysis batch without result $model->analysis_count $i");
                         if (!empty($batchId)) {
                             $this->anthropicHttp()
@@ -386,7 +386,7 @@ class AnalyzeNewsJob implements ShouldQueue
                     . json_encode($response, JSON_UNESCAPED_UNICODE)
                 );
 
-                $content = $response->content[1]->text ?? $response->choices[0]->message->content ?? null;
+                $content = $this->anthropicText($response) ?? $response->choices[0]->message->content ?? null;
                 if (!empty($content)) {
                     $model->refresh();
                     if ($model->status != NewsStatus::BEING_PROCESSED) {
@@ -492,6 +492,21 @@ class AnalyzeNewsJob implements ShouldQueue
             'x-api-key' => config('services.anthropic.api_key'),
             'anthropic-version' => '2023-06-01',
         ])->timeout($timeout);
+    }
+
+    private function anthropicText(mixed $message): ?string
+    {
+        if (!is_object($message) || !is_array($message->content ?? null)) {
+            return null;
+        }
+
+        foreach ($message->content as $block) {
+            if (($block->type ?? null) === 'text') {
+                return $block->text ?? null;
+            }
+        }
+
+        return null;
     }
 
     private function cacheKey(): string

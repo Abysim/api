@@ -81,7 +81,7 @@ class FileHelper
         for ($i = 0; $i < 4; $i++) {
             try {
                 $params = [
-                    'model' => $isDeep ? 'gpt-5.5' : 'gpt-5-mini',
+                    'model' => $isDeep ? 'gpt-6-astra' : 'gpt-5.6-terra',
                     'messages' => [
                         ['role' => 'user', 'content' => [
                             [
