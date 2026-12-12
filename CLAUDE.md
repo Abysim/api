@@ -43,8 +43,8 @@ Pet project that supports other projects. Laravel 10 API application.
 
 ## Running commands on bigcats via SSH
 - **PHP**: `ssh bigcats "cd ~/api && php artisan <command>"`
-- **Composer**: `ssh bigcats "cd ~/api && php /opt/cpanel/ea-wappspector/composer.phar <command>"`
-- `composer` is not in PATH on bigcats — always use the full `php /opt/cpanel/ea-wappspector/composer.phar` path
+- **Composer**: `ssh bigcats "cd ~/api && php ~/bin/composer.phar <command>"`
+- `composer` is not in PATH on bigcats — always use the full `php ~/bin/composer.phar` path
 
 ## Testing
 - **Framework**: PHPUnit 10, Mockery
