@@ -72,7 +72,7 @@ class McpServerAuthTest extends TestCase
         $tools = collect($this->rpc('tools/list')->assertOk()->json('result.tools'))->keyBy('name');
         $this->assertEqualsCanonicalizing(
             ['photo_queue', 'photo_gone', 'photo_apply', 'photo_undo', 'photo_followup',
-                'news_followup', 'news_clear_old', 'news_queue', 'news_item', 'news_apply', 'news_undo', 'news_clean', 'news_translation_queue',
+                'news_followup', 'news_clear_old', 'news_queue', 'news_item', 'news_apply', 'news_undo', 'news_clean', 'news_action', 'news_translation_queue',
                 'news_translation_get', 'news_translation_save'],
             $tools->keys()->all()
         );
