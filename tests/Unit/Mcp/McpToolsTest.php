@@ -56,7 +56,10 @@ class McpToolsTest extends TestCase
     {
         $this->photos->shouldReceive('gone')->once()->with(50, 0, [1, 2])->andReturn(['gone' => []]);
 
+        $this->photos->shouldReceive('gone')->once()->with(50, 0, [])->andReturn(['gone' => []]);
+
         BigCatsServer::tool(PhotoGoneTool::class, ['ids' => [1, 2]])->assertHasNoErrors();
+        BigCatsServer::tool(PhotoGoneTool::class, ['ids' => []])->assertHasNoErrors();
         BigCatsServer::tool(PhotoGoneTool::class, ['ids' => range(1, 51)])->assertHasErrors();
     }
 

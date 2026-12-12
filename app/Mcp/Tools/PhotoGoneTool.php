@@ -21,7 +21,9 @@ class PhotoGoneTool extends BigCatsTool
     {
         $input = $this->input($request);
         Validator::validate($input, ['ids' => 'array|max:' . PhotoFilterInput::MAX_GONE, 'ids.*' => 'integer|min:1']);
-        if (isset($input['ids'])) {
+        if (empty($input['ids'])) {
+            unset($input['ids']);
+        } else {
             $input['ids'] = implode(',', $input['ids']);
         }
         $v = PhotoFilterInput::gone($input);
