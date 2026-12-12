@@ -1,0 +1,43 @@
+<?php
+
+namespace App\Mcp\Servers;
+
+use App\Mcp\Tools\NewsTranslationGetTool;
+use App\Mcp\Tools\NewsTranslationSaveTool;
+use App\Mcp\Tools\PhotoApplyTool;
+use App\Mcp\Tools\PhotoFollowupTool;
+use App\Mcp\Tools\PhotoGoneTool;
+use App\Mcp\Tools\PhotoQueueTool;
+use App\Mcp\Tools\PhotoUndoTool;
+use Laravel\Mcp\Server;
+
+class BigCatsServer extends Server
+{
+    protected string $name = 'Big Cats';
+
+    protected string $version = '1.0.0';
+
+    protected string $instructions = <<<'MARKDOWN'
+        Tools for the Big Cats project (api.abysim.com): the Flickr photo review queue and news article translations.
+
+        Photos: follow the photo-filter skill (.claude/skills/photo-filter in github.com/Abysim/api, with its
+        criteria.md). photo_queue gives a batch, photo_gone checks Flickr, photo_apply declines photos (4 rejected,
+        7 removed by the author on Flickr) and fixes publish titles and tags, photo_undo reverses a run's changes,
+        photo_followup shows how earlier runs ended. photo_apply and photo_undo are dry runs unless apply is true:
+        run them dry first and check the lines. Only photos still in review (status 3) change. Nothing here approves
+        or publishes a photo.
+
+        News: news_translation_get reads an article's translatable fields and its lock; news_translation_save writes
+        the corrected Ukrainian title and content, and fails with 409 if the article changed since the read.
+    MARKDOWN;
+
+    protected array $tools = [
+        PhotoQueueTool::class,
+        PhotoGoneTool::class,
+        PhotoApplyTool::class,
+        PhotoUndoTool::class,
+        PhotoFollowupTool::class,
+        NewsTranslationGetTool::class,
+        NewsTranslationSaveTool::class,
+    ];
+}

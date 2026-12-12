@@ -99,4 +99,9 @@ return [
     'photo_filter' => [
         'token' => env('PHOTO_FILTER_API_TOKEN'),
     ],
+
+    // MCP server OAuth: hosts allowed as redirect_uri in dynamic client registration (exact match, https only).
+    'mcp' => [
+        'redirect_hosts' => array_filter(explode(',', env('MCP_REDIRECT_HOSTS', 'claude.ai,claude.com'))),
+    ],
 ];

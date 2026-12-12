@@ -16,3 +16,7 @@ use Illuminate\Support\Facades\Route;
 Route::get('/', function () {
     return view('welcome');
 });
+
+// Passport sends a signed-out OAuth authorization (the MCP connector) to route('login'); the Filament login brings the
+// owner back to it afterwards.
+Route::redirect('/login', '/admin/login')->name('login');
