@@ -15,12 +15,16 @@ use Illuminate\Support\Facades\DB;
  */
 class FlickrPhotoDuplicateFinder
 {
-    /** Statuses worth comparing against: what is published, queued, or was declined by hand. */
+    /**
+     * Statuses worth comparing against: what is published or still in the queue.
+     * Declined photos are left out: when two copies of one picture were both in
+     * review and one was declined, the survivor would otherwise keep pointing at
+     * its own declined twin.
+     */
     public const MATCH_STATUSES = [
         FlickrPhotoStatus::PUBLISHED,
         FlickrPhotoStatus::APPROVED,
         FlickrPhotoStatus::PENDING_REVIEW,
-        FlickrPhotoStatus::REJECTED_MANUALLY,
     ];
 
     public const DEFAULT_LIMIT = 3;
@@ -48,6 +52,9 @@ class FlickrPhotoDuplicateFinder
             ->whereNotNull('c.perceptual_hash')
             ->whereNotNull('n.perceptual_hash')
             ->whereIn('n.status', array_map(static fn (FlickrPhotoStatus $s): int => $s->value, self::MATCH_STATUSES))
+            // A queued photo whose file is gone was deleted from review (Telegram "Delete" on a
+            // duplicate keeps its status); published photos lose their file a day after posting.
+            ->where(fn ($q) => $q->where('n.status', FlickrPhotoStatus::PUBLISHED->value)->orWhereNotNull('n.filename'))
             ->whereRaw('BIT_COUNT(c.perceptual_hash ^ n.perceptual_hash) <= ?', [$threshold ?? $this->threshold()])
             ->select([
                 'c.id as photo_id',
