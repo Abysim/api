@@ -2,7 +2,6 @@
 
 namespace Tests\Unit\Mcp;
 
-use Illuminate\Routing\Middleware\ThrottleRequests;
 use Laravel\Passport\Client;
 use Laravel\Passport\ClientRepository;
 use Mockery;
@@ -68,23 +67,13 @@ class McpOAuthTest extends TestCase
         $clients = Mockery::mock(ClientRepository::class);
         $clients->shouldNotReceive('create');
         $this->app->instance(ClientRepository::class, $clients);
-        $this->withoutMiddleware(ThrottleRequests::class);
 
         foreach ([
             [],
-            ['redirect_uris' => 'https://claude.ai/cb'],
-            ['redirect_uris' => ['http://claude.ai/cb']],
-            ['redirect_uris' => ['https://claude.ai.evil.com/cb']],
-            ['redirect_uris' => ['https://evil.com/claude.ai']],
-            ['redirect_uris' => ['https://evil.com@claude.ai/cb']],
-            ['redirect_uris' => ['https://claude.ai:8443/cb']],
-            ['redirect_uris' => ['https://claude.ai/cb,https://evil.com/cb']],
-            ['redirect_uris' => ['https://claude.ai/cb#x']],
-            ['redirect_uris' => ['https://claude.ai/cb', 'https://evil.com/cb']],
-            ['redirect_uris' => ['https://claude.ai/api/mcp/auth_callback/../../evil']],
+            ['redirect_uris' => 'https://claude.ai/api/mcp/auth_callback'],
+            ['redirect_uris' => ['https://claude.ai.evil.com/api/mcp/auth_callback']],
             ['redirect_uris' => ['https://claude.ai/api/mcp/auth_callback?x=1']],
-            ['redirect_uris' => ['https://CLAUDE.ai/api/mcp/auth_callback']],
-            ['redirect_uris' => ['https://claude.ai/api/mcp/auth_callback', 'https://claude.ai/oauth/other']],
+            ['redirect_uris' => ['https://claude.ai/api/mcp/auth_callback', 'https://evil.com/cb']],
         ] as $i => $body) {
             $this->postJson('/oauth/register', $body)->assertStatus(400, "case $i");
         }

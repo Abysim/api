@@ -39,6 +39,14 @@ Invoking the skill is the user's approval for the endpoint calls in steps 0–5 
 - Before step 1, take the UTC time once as `YYYY-MM-DD-HHMM` and use it as `<run>` in every step. `N` is the
   batch size the user gave (default 25, at most 200).
 
+## Over the Big Cats connector
+When the session has the Big Cats MCP connector (tools `photo_*`), use it instead of `pf.sh`; it needs no token.
+The steps map one to one: `GET followup` → `photo_followup`; `GET queue?…` (JSON) → `photo_queue` with
+`format: "json"`, `limit`, `fresh: true`; `GET gone?ids=…` → `photo_gone` with `ids` as a list; the text sheet →
+`photo_queue` with `fresh: true` and `gone: "id:code,…"`; `POST apply` → `photo_apply` with the payload's fields
+as arguments (a dry run unless `apply: true`); `POST undo` → `photo_undo`. Each call with `apply: true` sends the
+user a Telegram note. Viewing images (step 3) still needs the network access above.
+
 ## Steps
 0. **Follow-up**: `GET followup` (404 = no run yet). Only its groups "kept, user rejected", "declined by the
    skill, reversed by user" and "title/tags changed again by user" show where criteria.md and the user disagreed.

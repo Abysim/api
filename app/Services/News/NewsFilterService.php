@@ -396,7 +396,7 @@ class NewsFilterService
             }
 
             $this->record($run, function (array &$data) use ($id, $to, $decision) {
-                $data['decisions'][$id] = ['to' => $to, 'step' => $decision['step'] ?? '', 'reason' => $decision['reason'] ?? '', 'at' => now()->toDateTimeString()];
+                $data['decisions'][$id] = ['to' => $to, 'step' => $decision['step'] ?? '', 'reason' => $decision['reason'] ?? ''];
             });
             try {
                 $to === NewsStatus::REJECTED_AS_OFF_TOPIC->value ? $this->controller->offtopic($model) : $this->controller->decline($model);
@@ -437,8 +437,7 @@ class NewsFilterService
             $lines[] = $line . ($missing ? '; not kept (missing or declined): ' . implode(',', $missing) : '');
         }
 
-        $pending = News::where('status', NewsStatus::PENDING_REVIEW->value)->orderBy('id')->pluck('id');
-        $lines[] = "still pending: {$pending->count()}" . ($pending->isNotEmpty() ? ' (' . $pending->implode(',') . ')' : '');
+        $lines[] = 'still pending: ' . News::where('status', NewsStatus::PENDING_REVIEW->value)->count();
 
         return ['applied' => $apply, 'lines' => $lines];
     }

@@ -89,11 +89,11 @@ class McpOAuthFlowTest extends TestCase
         $this->mcp($token['access_token'])->assertUnauthorized();
     }
 
-    public function test_another_users_token_is_revoked(): void
+    public function test_another_users_token_is_refused(): void
     {
         $token = $this->token(2, $this->register());
 
-        $this->mcp($token['access_token'])->assertUnauthorized();
+        $this->mcp($token['access_token'])->assertForbidden();
     }
 
     public function test_consent_is_asked_every_time_and_pkce_must_be_s256(): void

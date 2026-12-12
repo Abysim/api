@@ -89,7 +89,7 @@ class NewsFilterServiceTest extends TestCase
             '#3 skipped (status 5)',
             '#4 skipped (picked by the user: cleaned, translated or a job queued)',
             'run file: 1 decisions, 1 kept; not kept (missing or declined): 99',
-            'still pending: 3 (2,4,5)',
+            'still pending: 3',
         ], $done['lines']);
         $file = json_decode(file_get_contents("{$this->storage}/app/news-filter/r1.json"), true);
         $this->assertSame([1], array_keys($file['decisions']));
@@ -152,7 +152,7 @@ class NewsFilterServiceTest extends TestCase
         ], $this->service->undo('r3', [1, 2, 3, 4], true)['lines']);
         $file = json_decode(file_get_contents("{$this->storage}/app/news-filter/r3.json"), true);
         $this->assertSame([1, 2, 3], array_keys($file['decisions']));
-        $this->assertSame(['to' => 4, 'step' => '', 'reason' => ''], array_diff_key($file['decisions'][1], ['at' => 1]));
+        $this->assertSame(['to' => 4, 'step' => '', 'reason' => ''], $file['decisions'][1]);
         $this->assertArrayNotHasKey('undone', $file);
     }
 

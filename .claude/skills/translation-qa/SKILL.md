@@ -26,6 +26,14 @@ executed files' comments (start with `workflow.mjs`); it is intentionally NOT re
 3. **Post** (skip on `--no-write`/`--dry-run`/`--text`) — `Agent(subagent_type:"translation-poster", prompt:"node .claude/skills/translation-qa/post-api.mjs --id <id> --result <TASK_OUTPUT_PATH> --source /tmp/tqa-<id>-source.json --apply — return its JSON line verbatim")`.
 4. **Report** the poster verdict + the loop `outcome`/`cyclesRun`. Stop.
 
+## Over the Big Cats connector
+When the session has the Big Cats MCP connector and no `TQA_API_TOKEN`, use its tools for steps 1 and 3; steps 2
+and 4 stay the same. Step 1: `news_translation_get` with `id`, and write its JSON reply unchanged to
+`/tmp/tqa-<id>-source.json`. Step 3: apply the same stop-conditions as the poster (outcome `capped` → don't save
+unless the user says so), then `news_translation_save` with `id`, `title` and `content` from the workflow result,
+`lock` from the source file, `cycles` (the loop's `cyclesRun`) and `outcome`. The article text then passes
+through the session, so check that the reply's `content_md5` is the md5 of the content you meant to send.
+
 ## Stop-conditions (report; never improvise a write)
 - fetch `ok:false` → stop.
 - poster `http:409` → optimistic lock failed (article changed since the read); tell the user to re-run.
