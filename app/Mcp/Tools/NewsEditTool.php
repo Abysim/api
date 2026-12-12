@@ -2,9 +2,11 @@
 
 namespace App\Mcp\Tools;
 
+use App\Enums\NewsStatus;
 use App\Models\News;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rules\Enum;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
 use Laravel\Mcp\Server\Tools\Annotations\IsDestructive;
@@ -37,13 +39,12 @@ class NewsEditTool extends BigCatsTool
         'external_id' => 'string|max:255',
         'language' => 'string|max:2',
         'author' => 'string|max:255',
-        'status' => 'integer',
     ];
 
     public function handle(Request $request): Response
     {
         $input = $request->all();
-        $v = Validator::validate($input, ['id' => 'integer|min:1'] + self::FIELDS + self::CREATE);
+        $v = Validator::validate($input, ['id' => 'integer|min:1', 'status' => [new Enum(NewsStatus::class)]] + self::FIELDS + self::CREATE);
         if (isset($v['id'])) {
             $news = News::find($v['id']);
             if ($news === null) {

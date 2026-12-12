@@ -109,6 +109,7 @@ class McpAdminToolsTest extends TestCase
             ->assertSee('"platform":"article"')->assertSee('"status":3');
         $this->assertSame('x1', DB::table('news')->where('id', 2)->value('external_id'));
         BigCatsServer::tool(NewsEditTool::class, ['id' => 1, 'publish_title' => str_repeat('a', 256)])->assertHasErrors();
+        BigCatsServer::tool(NewsEditTool::class, ['publish_title' => 'x', 'status' => 77])->assertHasErrors();
     }
 
     public function test_news_restore_and_delete_record(): void
