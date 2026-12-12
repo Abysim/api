@@ -95,4 +95,8 @@ return [
     'tqa' => [
         'token' => env('TQA_API_TOKEN'),
     ],
+
+    'photo_filter' => [
+        'token' => env('PHOTO_FILTER_API_TOKEN'),
+    ],
 ];

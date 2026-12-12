@@ -4,6 +4,7 @@ use App\Http\Controllers\BlueskyController;
 use App\Http\Controllers\FlickrPhotoController;
 use App\Http\Controllers\NewsController;
 use App\Http\Controllers\NewsTranslationController;
+use App\Http\Controllers\PhotoFilterController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
@@ -33,4 +34,13 @@ Route::get('news', [NewsController::class, 'process']);
 Route::middleware('api.token')->group(function () {
     Route::get('news/{id}/translation', [NewsTranslationController::class, 'show'])->whereNumber('id');
     Route::post('news/{id}/translation', [NewsTranslationController::class, 'update'])->whereNumber('id');
+});
+
+// photo-filter skill I/O (.claude/skills/photo-filter); dry run unless the body says "apply": true.
+Route::middleware('api.token:photo_filter')->prefix('flickr-photo/filter')->group(function () {
+    Route::get('queue', [PhotoFilterController::class, 'queue']);
+    Route::get('gone', [PhotoFilterController::class, 'gone']);
+    Route::post('apply', [PhotoFilterController::class, 'apply']);
+    Route::post('undo', [PhotoFilterController::class, 'undo']);
+    Route::get('followup', [PhotoFilterController::class, 'followup']);
 });
