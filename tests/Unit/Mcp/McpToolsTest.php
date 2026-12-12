@@ -104,7 +104,11 @@ class McpToolsTest extends TestCase
         $filter->shouldReceive('apply')->once()
             ->with('r1', ['decisions' => [7 => ['to' => 9, 'step' => 'offtopic', 'reason' => 'pets']]], false)
             ->andReturn(['applied' => false, 'lines' => ['#7 would go to 9: pets']]);
-        $filter->shouldReceive('clearOld')->once()->with(7, 'r1', false)->andReturn(['applied' => false, 'lines' => ['older than 7 days']]);
+        $filter->shouldReceive('clearOld')->once()->with(7, 'r1', false)->andReturn(['applied' => false, 'lines' => ['older than 7 days'], 'ids' => [5]]);
+        $filter->shouldReceive('clearOld')->once()->with(10, 'r1', true)->andReturn(['applied' => true, 'lines' => ['updated: 1'], 'ids' => [5]]);
+        $notes = Mockery::mock(\App\Mcp\McpNotifier::class);
+        $notes->shouldReceive('applied')->once()->with('news_clear_old', 'r1', ['updated: 1']);
+        $this->app->instance(\App\Mcp\McpNotifier::class, $notes);
         $filter->shouldReceive('undo')->once()->with('r1', [3], false)->andReturn(null);
         $filter->shouldReceive('followup')->once()->with(null)->andReturn("run r1\n");
         $filter->shouldReceive('item')->once()->with(8)->andReturn(['id' => 8, 'title' => 'Рись']);
@@ -120,7 +124,9 @@ class McpToolsTest extends TestCase
             ->assertHasErrors(['decisions: "x" is not a news id']);
         BigCatsServer::tool(NewsApplyTool::class, ['run' => 'r1', 'decisions' => ["7\n" => ['to' => 4, 'step' => 'ad', 'reason' => 'x']]])->assertHasErrors();
         BigCatsServer::tool(PhotoApplyTool::class, ['run' => 'r1', 'decisions' => ["7\n" => ['to' => 4, 'step' => 'gone', 'reason' => 'x']]])->assertHasErrors();
-        BigCatsServer::tool(NewsClearOldTool::class, ['run' => 'r1'])->assertSee('older than 7 days');
+        BigCatsServer::tool(NewsClearOldTool::class, ['run' => 'r1'])->assertSee('older than 7 days')->assertSee('"ids":[5]');
+        BigCatsServer::tool(NewsClearOldTool::class, ['run' => 'r1', 'days' => 10, 'apply' => true])->assertSee('updated: 1');
+        BigCatsServer::tool(NewsClearOldTool::class, ['run' => 'r1', 'days' => 6])->assertHasErrors();
         BigCatsServer::tool(NewsClearOldTool::class, [])->assertHasErrors();
         BigCatsServer::tool(NewsUndoTool::class, ['run' => 'r1', 'ids' => [3, 3]])->assertHasErrors(['no run file r1']);
         BigCatsServer::tool(NewsUndoTool::class, ['run' => 'r1', 'ids' => range(1, 51)])->assertHasErrors();
@@ -134,7 +140,7 @@ class McpToolsTest extends TestCase
         $this->news->shouldReceive('show')->with(6)->andReturn(null);
         $this->news->shouldReceive('show')->with(7)->andReturn(['publish_title' => 'Лев']);
         $this->news->shouldReceive('update')->once()
-            ->with(5, ['id' => 5, 'title' => 'T', 'content' => 'C', 'lock' => str_repeat('b', 32), 'outcome' => null], ['via' => 'mcp'])
+            ->with(5, ['id' => 5, 'title' => 'T', 'content' => 'C', 'lock' => str_repeat('b', 32), 'outcome' => null], ['via' => 'mcp'], true)
             ->andReturn([409, ['error' => 'optimistic lock failed']]);
 
         BigCatsServer::tool(NewsTranslationGetTool::class, ['id' => 5])->assertHasNoErrors()->assertSee(str_repeat('a', 32));

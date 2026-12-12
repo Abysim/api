@@ -26,6 +26,7 @@ class NewsUndoTool extends BigCatsTool
         ]);
         set_time_limit(300);
         $result = $service->undo($v['run'], array_values(array_unique(array_map('intval', $v['ids']))), (bool) ($v['apply'] ?? false));
+        $result === null || $this->notify($result, $v['run']);
 
         return $result === null ? Response::error("no run file {$v['run']}") : $this->json($result);
     }

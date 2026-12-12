@@ -16,6 +16,8 @@ class NewsTranslationService
     /** MySQL TEXT column cap for publish_content, in BYTES (not characters). */
     public const PUBLISH_CONTENT_MAX_BYTES = 65535;
 
+    public const BACKUP_DAYS = 30;
+
     /**
      * The fields the workflow needs: language/is_translated (translate or not), platform (science vs publicistic),
      * date/dateFormatted, and `lock`, an md5 of publish_content that update() checks. Null when not found.
@@ -45,7 +47,7 @@ class NewsTranslationService
      * ValidationException. Returns [HTTP status, body]: 422 bad UTF-8 or over the byte cap, 404 not found, 409 lock
      * failed, 200 saved. Uses save(), so the News observer refreshes the Telegram caption.
      */
-    public function update(int $id, array $input, array $logContext = []): array
+    public function update(int $id, array $input, array $logContext = [], bool $backup = false): array
     {
         $data = Validator::validate($input, [
             'title' => 'required|string|max:255',
@@ -86,6 +88,10 @@ class NewsTranslationService
             return [409, ['error' => 'optimistic lock failed — publish_content changed since read']];
         }
 
+        if ($backup && $news->is_translated && !$this->backup($news)) {
+            return [500, ['error' => 'could not back up the current translation, nothing saved']];
+        }
+
         $news->publish_title = $title;
         $news->publish_content = $content;
         $news->is_translated = true;
@@ -111,5 +117,30 @@ class NewsTranslationService
             'bytes' => $bytes,
             'analysis_count' => $news->analysis_count,
         ]];
+    }
+
+    /**
+     * Saves an existing translation to storage/app/translation-backup/<id>-<time>.json before it is overwritten,
+     * and deletes backups older than BACKUP_DAYS.
+     */
+    private function backup(News $news): bool
+    {
+        $dir = storage_path('app/translation-backup');
+        if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
+            return false;
+        }
+        foreach (glob("$dir/*.json") ?: [] as $old) {
+            if (filemtime($old) < time() - self::BACKUP_DAYS * 86400) {
+                @unlink($old);
+            }
+        }
+        $json = json_encode([
+            'id' => $news->id,
+            'saved_at' => now()->toDateTimeString(),
+            'publish_title' => $news->publish_title,
+            'publish_content' => $news->publish_content,
+        ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+
+        return $json !== false && file_put_contents("$dir/{$news->id}-" . now()->format('Ymd-His') . '.json', $json) === strlen($json);
     }
 }

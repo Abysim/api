@@ -21,6 +21,7 @@ class PhotoUndoTool extends BigCatsTool
         $v = PhotoFilterInput::undo($this->input($request));
         set_time_limit(300);
         $result = $service->undo($v['run'], $v['ids'], $v['apply']);
+        $result === null || $this->notify($result, $v['run']);
 
         return $result === null ? Response::error("no run file {$v['run']}") : $this->json($result);
     }

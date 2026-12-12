@@ -13,12 +13,12 @@ class NewsTranslationSaveTool extends BigCatsTool
 {
     protected string $name = 'news_translation_save';
 
-    protected string $description = "Saves a corrected Ukrainian translation (publish_title and publish_content) and marks the article translated and reviewed. Needs the lock from news_translation_get: if the article changed since, nothing is saved (409). Content is capped at 65,535 bytes.";
+    protected string $description = "Saves a corrected Ukrainian translation (publish_title and publish_content) and marks the article translated and reviewed. Needs the lock from news_translation_get: if the article changed since, nothing is saved (409). Content is capped at 65,535 bytes. An existing translation is backed up on the server for 30 days before it is overwritten.";
 
     public function handle(Request $request, NewsTranslationService $service): Response
     {
         $id = (int) $request->validate(['id' => 'required|integer|min:1'])['id'];
-        [$status, $body] = $service->update($id, $this->input($request), ['via' => 'mcp']);
+        [$status, $body] = $service->update($id, $this->input($request), ['via' => 'mcp'], true);
 
         return $status === 200 ? $this->json($body) : Response::error("HTTP $status: " . json_encode($body, JSON_UNESCAPED_UNICODE));
     }

@@ -345,26 +345,29 @@ class NewsFilterService
         $lines = ["older than $days days (created before $cutoff): {$old->count()}, picked by the user and left: {$picked->count()}"
             . ($picked->isNotEmpty() ? ' (' . $picked->implode(',') . ')' : '')];
 
-        if ($apply && $ids) {
-            $this->record($run, function (array &$data) use ($cutoff, $pending, $ids) {
-                $data['old'] = [
-                    'cutoff' => $cutoff,
-                    'from' => $pending,
-                    'to' => NewsStatus::REJECTED_MANUALLY->value,
-                    'ids' => array_values(array_unique(array_merge($data['old']['ids'] ?? [], $ids))),
-                ];
-            });
-            $updated = News::whereIn('id', $ids)
-                ->where('status', $pending)
-                ->where('is_content_cleaned', false)
-                ->where('is_translated', false)
-                ->where('is_auto', false)
-                ->update(['status' => NewsStatus::REJECTED_MANUALLY->value]);
-            $lines[] = "updated: $updated";
-            $lines[] = 'still pending: ' . News::where('status', $pending)->count();
+        if (!$apply || !$ids) {
+            return ['applied' => false, 'lines' => $lines, 'ids' => $ids];
         }
 
-        return ['applied' => $apply, 'lines' => $lines];
+        $this->record($run, function (array &$data) use ($cutoff, $pending, $ids) {
+            $data['old'] = [
+                'cutoff' => $cutoff,
+                'from' => $pending,
+                'to' => NewsStatus::REJECTED_MANUALLY->value,
+                'ids' => array_values(array_unique(array_merge($data['old']['ids'] ?? [], $ids))),
+            ];
+        });
+        $updated = News::whereIn('id', $ids)
+            ->where('status', $pending)
+            ->where('is_content_cleaned', false)
+            ->where('is_translated', false)
+            ->where('is_auto', false)
+            ->update(['status' => NewsStatus::REJECTED_MANUALLY->value]);
+        $lines[] = "updated: $updated";
+        $lines[] = 'still pending: ' . News::where('status', $pending)->count();
+        $moved = News::whereIn('id', $ids)->where('status', NewsStatus::REJECTED_MANUALLY->value)->orderBy('id')->pluck('id')->all();
+
+        return ['applied' => true, 'lines' => $lines, 'ids' => $moved];
     }
 
     /**

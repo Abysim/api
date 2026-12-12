@@ -102,11 +102,13 @@ class NewsFilterServiceTest extends TestCase
         $this->news(3);
         $this->news(4);
 
-        $this->assertSame(['older than 7 days (created before ' . now()->subDays(7)->toDateTimeString() . '): 2, picked by the user and left: 1 (2)'],
-            $this->service->clearOld(7, 'r2', false)['lines']);
+        $dry = $this->service->clearOld(7, 'r2', false);
+        $this->assertSame(['older than 7 days (created before ' . now()->subDays(7)->toDateTimeString() . '): 2, picked by the user and left: 1 (2)'], $dry['lines']);
+        $this->assertSame([1], $dry['ids']);
+        $this->assertFalse($dry['applied']);
         $this->assertSame(NewsStatus::PENDING_REVIEW, News::find(1)->status);
 
-        $this->service->clearOld(7, 'r2', true);
+        $this->assertSame(['applied' => true, 'ids' => [1]], array_intersect_key($this->service->clearOld(7, 'r2', true), ['applied' => 1, 'ids' => 1]));
         $this->assertSame(NewsStatus::REJECTED_MANUALLY, News::find(1)->status);
         $this->assertSame(NewsStatus::PENDING_REVIEW, News::find(2)->status);
 

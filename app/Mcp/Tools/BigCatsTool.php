@@ -2,6 +2,7 @@
 
 namespace App\Mcp\Tools;
 
+use App\Mcp\McpNotifier;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
 use Laravel\Mcp\Server\Tool;
@@ -28,6 +29,14 @@ abstract class BigCatsTool extends Tool
         };
 
         return $clean($request->all());
+    }
+
+    /** A Telegram note after a write that changed something (result ['applied' => true, 'lines' => [...]]). */
+    protected function notify(array $result, string $run): void
+    {
+        if (!empty($result['applied'])) {
+            app(McpNotifier::class)->applied($this->name(), $run, $result['lines'] ?? []);
+        }
     }
 
     /** Response::json() escapes non-ASCII, which triples Ukrainian text. */

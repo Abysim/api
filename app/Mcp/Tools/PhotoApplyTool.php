@@ -26,7 +26,10 @@ class PhotoApplyTool extends BigCatsTool
         }
         set_time_limit(300);
 
-        return $this->json($service->apply($v['run'], $v['payload'], $v['apply']));
+        $result = $service->apply($v['run'], $v['payload'], $v['apply']);
+        $this->notify($result, $v['run']);
+
+        return $this->json($result);
     }
 
     public function schema(JsonSchema $schema): array

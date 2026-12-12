@@ -37,7 +37,10 @@ class NewsApplyTool extends BigCatsTool
         }
         set_time_limit(300);
 
-        return $this->json($service->apply($v['run'], array_intersect_key($v, array_flip(['decisions', 'kept'])), (bool) ($v['apply'] ?? false)));
+        $result = $service->apply($v['run'], array_intersect_key($v, array_flip(['decisions', 'kept'])), (bool) ($v['apply'] ?? false));
+        $this->notify($result, $v['run']);
+
+        return $this->json($result);
     }
 
     public function schema(JsonSchema $schema): array
