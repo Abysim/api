@@ -78,6 +78,8 @@ class PhotoFilterService
                     'distance' => $m['distance'],
                     'status' => $m['status']->value,
                     'same_owner' => ($matchOwners[$m['id']] ?? null) === $p->owner,
+                    // Flickr's own copy (live.staticflickr.com, up to 640 px): published photos lose our file a day after posting.
+                    'image' => $m['image'] ?? null,
                 ])->values()->all(),
                 'match_total' => $matches[$p->id]['total'] ?? 0,
             ])->values()->all(),
@@ -172,6 +174,11 @@ class PhotoFilterService
                         . ($m['same_owner'] ? '' : ' (other owner)') . (isset($gone[$m['id']]) ? ' GONE' : ''), $p['matches']);
                     $more = $p['match_total'] - count($p['matches']);
                     $out[] = '  similar: ' . implode('; ', $ms) . ($more > 0 ? "; +$more more" : '');
+                    foreach ($p['matches'] as $m) {
+                        if (! empty($m['image'])) {
+                            $out[] = "    #{$m['id']} image: {$m['image']}";
+                        }
+                    }
                 }
                 $out[] = '  ' . ($p['page'] ?? '') . '  ' . ($p['file_url'] ?? '');
             }

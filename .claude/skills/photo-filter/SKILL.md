@@ -29,7 +29,8 @@ Invoking the skill is the user's approval for the endpoint calls in steps 0–5 
   in `./.env` (in Claude Code, run from the project root `/DATA/xampp/htdocs/api`, whose `.env` has it). Where
   neither exists, get it the most secure way the environment offers. Never write it into files you produce,
   outputs, logs or messages.
-- **Network**: the code sandbox must reach `api.abysim.com`. On claude.ai, add it to the allowed domains under
+- **Network**: the code sandbox must reach `api.abysim.com`, and `live.staticflickr.com` to see a similar photo
+  that has left our server (step 3). On claude.ai, add them to the allowed domains under
   Settings → Capabilities → Code execution and file creation → Allow network egress, then start a new chat.
 - **Calls**: `bash pf.sh GET '<path>'` and `bash pf.sh POST apply < <payload file>`, with the path to `pf.sh`
   where the skill is installed. It prints the response body and exits 1 on an HTTP error (the body says why),
@@ -50,8 +51,11 @@ Invoking the skill is the user's approval for the endpoint calls in steps 0–5 
 3. **Sheet**: `GET 'queue?limit=N&fresh=1&format=text&gone=<id:code,id:code from step 2>'` and read all of it:
    photos grouped by photographer, with hints, `similar:` matches and GONE marks. Hints and matches only point at
    candidates; confirm each by reading. Look at a photo through its `file_url` (our own server; Flickr's image
-   server rate-limits) when the text can't decide. If you can't view images, a candidate that needs the picture
-   is doubtful.
+   server rate-limits) when the text can't decide. To compare with a match, use the match's `file_url` when it is
+   in this batch, else its `image` (JSON) or `#id image:` line under `similar:` (Flickr's copy, up to 640 px,
+   on live.staticflickr.com; published photos have no file on our server). Download it with plain `curl -sS -O`,
+   no token; on HTTP 429 wait a minute and try once more. If you can't view images, or a match has no image, a
+   candidate that needs the picture is doubtful.
 4. **Classify** every photo in the batch per criteria.md: gone (7, rule 1); not a living cat, cat name, repeat,
    near-identical frame, gore, fence (4, rules 2–7); keep; or doubtful. Rules 5–7 need the picture. For every
    photo that stays, check `publish_title` and `publish_tags` against "Titles and tags" in criteria.md: a clear

@@ -34,7 +34,10 @@ class PhotoFilterServiceSheetTest extends TestCase
             'owners' => ['8070463@N03' => [6 => 305, 4 => 14, 1 => 1, 8 => 2]],
             'queue' => [
                 $this->photo(['id' => 1, 'owner' => 'solo', 'owner_name' => '', 'title' => 'DSCF2003', 'file_size' => null]),
-                $this->photo(['id' => 2, 'matches' => [['id' => 1, 'distance' => 0, 'status' => 3, 'same_owner' => false]], 'match_total' => 3]),
+                $this->photo(['id' => 2, 'matches' => [
+                    ['id' => 1, 'distance' => 0, 'status' => 3, 'same_owner' => false, 'image' => 'https://live.staticflickr.com/65535/1_abc_z.jpg'],
+                    ['id' => 4, 'distance' => 8, 'status' => 6, 'same_owner' => true, 'image' => null],
+                ], 'match_total' => 3]),
                 $this->photo(['id' => 3, 'title' => 'Bronze lion statue', 'description' => str_repeat('a', 200)]),
             ],
         ];
@@ -45,7 +48,9 @@ class PhotoFilterServiceSheetTest extends TestCase
         $this->assertStringContainsString('GONE FROM FLICKR (1; code 1 deleted, 2 private): #1 (code 1)', $sheet);
         $this->assertLessThan(strpos($sheet, '== solo'), strpos($sheet, '== Tambako The Jaguar (8070463@N03): 2 in review here; all-time published 305, declined 14, auto-rejected 3'));
         $this->assertStringContainsString('#1 | 10d in queue | file none | GONE FROM FLICKR | hints: filename-title', $sheet);
-        $this->assertStringContainsString('  similar: #1 d=0 in review (other owner) GONE; +2 more', $sheet);
+        $this->assertStringContainsString('  similar: #1 d=0 in review (other owner) GONE; #4 d=8 published; +1 more', $sheet);
+        $this->assertStringContainsString("\n    #1 image: https://live.staticflickr.com/65535/1_abc_z.jpg\n", $sheet);
+        $this->assertStringNotContainsString('#4 image:', $sheet);
         $this->assertStringContainsString('#3 | 10d in queue | file 2K | hints: not-animal', $sheet);
         $this->assertStringContainsString('  desc: ' . str_repeat('a', 159) . '…', $sheet);
     }
