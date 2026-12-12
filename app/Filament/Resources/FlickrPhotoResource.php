@@ -4,6 +4,7 @@ namespace App\Filament\Resources;
 
 use App\Enums\FlickrPhotoStatus;
 use App\Filament\Resources\FlickrPhotoResource\Pages;
+use App\Filament\Tables\Columns\FlickrTextInputColumn;
 use App\Http\Controllers\FlickrPhotoController;
 use App\Models\FlickrPhoto;
 use Filament\Forms\Components\TextInput as FormTextInput;
@@ -72,12 +73,12 @@ class FlickrPhotoResource extends Resource
                         'title' => $record->title,
                         'loading' => 'lazy',
                         'class' => 'object-cover transition-all cursor-pointer',
-                        'onmouseover' => self::buildExpandScript(),
-                        'onmouseout' => self::buildCollapseScript(),
-                        'onclick' => self::buildClickScript(),
+                        ...self::previewHoverAttributes(),
                     ]),
-                Tables\Columns\TextInputColumn::make('publish_title')
+                FlickrTextInputColumn::make('publish_title')
                     ->label('Title')
+                    ->readableLabel('Назва (укр.)')
+                    ->showDuplicates()
                     ->rules(['max:' . self::MAX_TITLE_LENGTH])
                     ->extraInputAttributes(fn (FlickrPhoto $record): array => [
                         'title' => $record->title,
@@ -89,8 +90,9 @@ class FlickrPhotoResource extends Resource
                     ->label('')
                     ->disabledClick()
                     ->view('filament.tables.columns.title-actions'),
-                Tables\Columns\TextInputColumn::make('publish_tags')
+                FlickrTextInputColumn::make('publish_tags')
                     ->label('Tags')
+                    ->readableLabel('Теги')
                     ->rules(['max:' . self::MAX_TITLE_LENGTH])
                     ->searchable()
                     ->extraInputAttributes(fn (FlickrPhoto $record): array => [
@@ -303,11 +305,26 @@ class FlickrPhotoResource extends Resource
         return implode(';', $assignments);
     }
 
-    private static function getCollapsedStyles(): array
+    /**
+     * Hover-to-enlarge handlers for a thumbnail of the given size (main preview
+     * and the small "similar photos" thumbnails share them).
+     *
+     * @return array<string, string>
+     */
+    public static function previewHoverAttributes(int $width = self::THUMBNAIL_WIDTH, int $height = self::THUMBNAIL_HEIGHT): array
+    {
+        return [
+            'onmouseover' => self::buildExpandScript(),
+            'onmouseout' => self::buildCollapseScript($width, $height),
+            'onclick' => self::buildClickScript($width, $height),
+        ];
+    }
+
+    private static function getCollapsedStyles(int $width, int $height): array
     {
         return array_merge(self::COLLAPSED_STYLES, [
-            'width' => self::THUMBNAIL_WIDTH . 'px',
-            'height' => self::THUMBNAIL_HEIGHT . 'px',
+            'width' => $width . 'px',
+            'height' => $height . 'px',
         ]);
     }
 
@@ -316,16 +333,16 @@ class FlickrPhotoResource extends Resource
         return 'clearTimeout(this.collapseTimer);' . self::buildStyleAssignments(self::EXPANDED_STYLES);
     }
 
-    private static function buildCollapseScript(): string
+    private static function buildCollapseScript(int $width, int $height): string
     {
-        $styles = self::buildStyleAssignments(self::getCollapsedStyles(), 'el');
+        $styles = self::buildStyleAssignments(self::getCollapsedStyles($width, $height), 'el');
 
         return "var el=this;clearTimeout(el.collapseTimer);el.collapseTimer=setTimeout(function(){{$styles}}," . self::COLLAPSE_DELAY_MS . ")";
     }
 
-    private static function buildClickScript(): string
+    private static function buildClickScript(int $width, int $height): string
     {
-        $styles = self::buildStyleAssignments(self::getCollapsedStyles());
+        $styles = self::buildStyleAssignments(self::getCollapsedStyles($width, $height));
 
         return "if(this.style.position==='fixed'){event.preventDefault();event.stopPropagation();clearTimeout(this.collapseTimer);{$styles}}";
     }
