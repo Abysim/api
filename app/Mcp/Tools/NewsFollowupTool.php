@@ -18,7 +18,7 @@ class NewsFollowupTool extends BigCatsTool
 
     public function handle(Request $request, NewsFilterService $service): Response
     {
-        $run = Validator::validate($this->input($request), ['run' => ['string', 'max:64', 'regex:/^[\w.-]+$/']])['run'] ?? null;
+        $run = Validator::validate($this->input($request), ['run' => ['string', 'max:64', 'regex:/^[\w.-]+$/D']])['run'] ?? null;
         $text = $service->followup($run);
 
         return $text === null ? Response::error($run !== null ? "no run file $run" : 'no run file yet') : Response::text($text);

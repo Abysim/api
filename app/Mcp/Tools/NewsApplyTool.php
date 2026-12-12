@@ -21,7 +21,7 @@ class NewsApplyTool extends BigCatsTool
     {
         $input = $this->input($request);
         $v = Validator::validate($input, [
-            'run' => ['required', 'string', 'max:64', 'regex:/^[\w.-]+$/'],
+            'run' => ['required', 'string', 'max:64', 'regex:/^[\w.-]+$/D'],
             'apply' => 'boolean',
             'decisions' => 'array|max:50',
             'decisions.*.to' => 'required|integer|in:' . NewsStatus::REJECTED_MANUALLY->value . ',' . NewsStatus::REJECTED_AS_OFF_TOPIC->value,
@@ -31,7 +31,7 @@ class NewsApplyTool extends BigCatsTool
             'kept.*' => 'integer|min:1',
         ]);
         foreach (array_keys($v['decisions'] ?? []) as $id) {
-            if (!preg_match('/^[1-9]\d*$/', (string) $id)) {
+            if (!preg_match('/^[1-9]\d*$/D', (string) $id)) {
                 return Response::error("decisions: \"$id\" is not a news id");
             }
         }

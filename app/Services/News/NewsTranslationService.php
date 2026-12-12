@@ -48,7 +48,7 @@ class NewsTranslationService
     public function update(int $id, array $input, array $logContext = []): array
     {
         $data = Validator::validate($input, [
-            'title' => 'required|string|max:1000',
+            'title' => 'required|string|max:255',
             'content' => 'required|string',
             'lock' => 'required|string|size:32',
             'cycles' => 'nullable|integer|min:0|max:64',

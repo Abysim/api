@@ -50,8 +50,12 @@ class NewsFilterService
         'promo' => '/(*UTF)sponsored content|book now|itinerary|\btickets?\b|event details|date and time|join us|podcast|episode|\bregister\b|квитк|на правах реклами|партнерський матеріал/i',
     ];
 
-    /** Above this the sheet would pass PHP's 128 MB limit (about 70 MB at 1000 items, measured): clear old items first. */
+    /**
+     * Limits for one sheet under PHP's 128 MB: memory grows with the text, about 122 MB at 900 items of 7 KB
+     * (measured), so both the item count and the content size are capped. Clear old items first.
+     */
     public const MAX_SHEET_PENDING = 900;
+    public const MAX_SHEET_BYTES = 5_000_000;
 
     private array $stop;
     private array $generic;
@@ -118,9 +122,13 @@ class NewsFilterService
         return ['pending' => $pending, 'recent' => $recent];
     }
 
-    public function pendingCount(): int
+    /** [items, bytes of content] in review. */
+    public function pendingSize(): array
     {
-        return News::where('status', NewsStatus::PENDING_REVIEW->value)->count();
+        $row = News::where('status', NewsStatus::PENDING_REVIEW->value)->toBase()
+            ->selectRaw('COUNT(*) AS n, COALESCE(SUM(LENGTH(content)), 0) AS bytes')->first();
+
+        return [(int) $row->n, (int) $row->bytes];
     }
 
     /** One news item with the dump's fields, its status and full content. */
@@ -160,6 +168,12 @@ class NewsFilterService
      */
     public function sheet(array $dump, int $limit, int $afterId = 0): string
     {
+        // Invalid UTF-8 (e.g. CESU-8 surrogates the DB accepts) breaks the (*UTF) patterns and json_encode.
+        array_walk_recursive($dump, function (&$v) {
+            if (is_string($v)) {
+                $v = mb_scrub($v, 'UTF-8');
+            }
+        });
         $pendingTexts = array_map(fn ($p) => $this->plain($p['content']), $dump['pending']);
         $recentLedes = array_map(fn ($r) => $this->plain($r['lede']), $dump['recent']);
 
@@ -186,7 +200,8 @@ class NewsFilterService
             if (count($w) < 150) {
                 $hints[] = 'thin';
             }
-            if (preg_match('/kAm.*?k\^Am/s', $text)) {
+            // Same test as /kAm.*?k\^Am/s without its quadratic backtracking when PCRE JIT is off.
+            if (($at = strpos($text, 'kAm')) !== false && str_contains(substr($text, $at + 3), 'k^Am')) {
                 $hints[] = 'rot47';
             }
             foreach (self::HINTS as $name => $re) {
@@ -277,9 +292,10 @@ class NewsFilterService
             $out[] = '';
             $out[] = "#{$p['id']} | pub {$this->day($p['date'])} | added {$this->day($p['created_at'])} | {$p['language']} | "
                 . "{$this->host($p['link'])} | $species | {$p['count']}w" . ($p['hints'] ? ' | ' . implode(' ', $p['hints']) : '');
-            $out[] = "  title: {$p['title']}";
+            // A line break in a title would print as a new sheet line.
+            $out[] = '  title: ' . $this->oneLine($p['title']);
             if ($p['publish_title'] && $p['publish_title'] !== $p['title']) {
-                $out[] = "  publish: {$p['publish_title']}";
+                $out[] = '  publish: ' . $this->oneLine($p['publish_title']);
             }
             $out[] = '  head: ' . $this->jsSlice($p['text'], 0, 300);
             if ($this->jsLength($p['text']) > 300) {
@@ -303,7 +319,7 @@ class NewsFilterService
         $out[] = 'possible repeats of recent approved/published news, strongest first (' . count($repeats) . '):';
         foreach (array_slice($repeats, 0, $cap) as $rep) {
             $out[] = "  #{$rep['p']['id']} ~ #{$rep['r']['id']} (status {$rep['r']['status']}, added {$this->day($rep['r']['created_at'])}): "
-                . implode('; ', $rep['why']) . " | {$rep['r']['title']}";
+                . implode('; ', $rep['why']) . ' | ' . $this->oneLine($rep['r']['title']);
         }
         if (count($repeats) > $cap) {
             $out[] = '  … ' . (count($repeats) - $cap) . ' weaker pairs not shown';
@@ -598,7 +614,7 @@ class NewsFilterService
             $s = preg_replace($re, $to, $s) ?? $s;
         }
 
-        return preg_replace("/(*UTF)^[$ws]+|[$ws]+$/", '', $s);
+        return preg_replace("/(*UTF)^[$ws]+|[$ws]+$/D", '', $s);
     }
 
     private function words(string $s): array
@@ -638,14 +654,19 @@ class NewsFilterService
                 $start++;
             }
             $before = $this->jsSlice(substr($text, $start, $offset - $start), -6);
-            $opensSentence = preg_match("/(*UTF)(?:^|[.!?:\"“”«»])[$ws]*$/", $before)
-                && !preg_match("/(*UTF)\\b(?:Mr|Mrs|Ms|Dr|Prof|St)\\.[$ws]*$/", $before);
+            $opensSentence = preg_match("/(*UTF)(?:^|[.!?:\"“”«»])[$ws]*$/D", $before)
+                && !preg_match("/(*UTF)\\b(?:Mr|Mrs|Ms|Dr|Prof|St)\\.[$ws]*$/D", $before);
             if (!isset($this->generic[$name]) && ($lowerDocs[$name] ?? 0) < 2 && !$opensSentence) {
                 $out[$name] = true;
             }
         }
 
         return $out;
+    }
+
+    private function oneLine(?string $s): string
+    {
+        return preg_replace('/[\r\n\x{0B}\f\x{85}\x{2028}\x{2029}]+/u', ' ', (string) $s);
     }
 
     /** JS String length: UTF-16 code units. */

@@ -13,9 +13,9 @@ use Laravel\Mcp\Facades\Mcp;
 
 // Remote MCP server for Claude's custom connector: OAuth 2.1 (Passport, PKCE) + owner-only tools.
 Route::get('/.well-known/oauth-protected-resource/{path?}', [McpOAuthController::class, 'protectedResource'])
-    ->where('path', '.*')->name('mcp.oauth.protected-resource');
+    ->where('path', 'mcp')->name('mcp.oauth.protected-resource');
 Route::get('/.well-known/oauth-authorization-server/{path?}', [McpOAuthController::class, 'authorizationServer'])
-    ->where('path', '.*')->name('mcp.oauth.authorization-server');
+    ->where('path', 'mcp')->name('mcp.oauth.authorization-server');
 Route::post('/oauth/register', [McpOAuthController::class, 'register'])->middleware('throttle:10,1');
 
 // Passport::ignoreRoutes() is set, so only the routes this flow needs exist (no client or token management API).
@@ -29,4 +29,4 @@ Route::prefix('oauth')->name('passport.')->group(function () {
     });
 });
 
-Mcp::web('/mcp', BigCatsServer::class)->middleware(['auth:api', EnsureMcpOwner::class, 'throttle:120,1']);
+Mcp::web('/mcp', BigCatsServer::class)->middleware(['throttle:120,1', 'auth:api', EnsureMcpOwner::class]);

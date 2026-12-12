@@ -25,6 +25,13 @@ class McpOAuthTest extends TestCase
         ]);
     }
 
+    public function test_metadata_only_for_this_server(): void
+    {
+        $this->getJson('/.well-known/oauth-protected-resource')->assertOk()->assertJsonPath('resource', url('/'));
+        $this->getJson('/.well-known/oauth-protected-resource//evil.example/mcp')->assertNotFound();
+        $this->getJson('/.well-known/oauth-authorization-server/other')->assertNotFound();
+    }
+
     public function test_authorization_server_metadata_lists_passport_endpoints(): void
     {
         $this->getJson('/.well-known/oauth-authorization-server/mcp')->assertOk()->assertJson([

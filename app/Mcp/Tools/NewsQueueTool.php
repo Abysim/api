@@ -19,9 +19,10 @@ class NewsQueueTool extends BigCatsTool
     public function handle(Request $request, NewsFilterService $service): Response
     {
         $v = Validator::validate($this->input($request), ['limit' => 'integer|min:1|max:100', 'after_id' => 'integer|min:0']);
-        $pending = $service->pendingCount();
-        if ($pending > NewsFilterService::MAX_SHEET_PENDING) {
-            return Response::error("$pending pending items, more than one sheet can hold (" . NewsFilterService::MAX_SHEET_PENDING . '): run news_clear_old first');
+        [$pending, $bytes] = $service->pendingSize();
+        if ($pending > NewsFilterService::MAX_SHEET_PENDING || $bytes > NewsFilterService::MAX_SHEET_BYTES) {
+            return Response::error(sprintf('%d pending items (%.1f MB of text), more than one sheet can hold (%d items, %.1f MB): run news_clear_old first',
+                $pending, $bytes / 1e6, NewsFilterService::MAX_SHEET_PENDING, NewsFilterService::MAX_SHEET_BYTES / 1e6));
         }
         set_time_limit(120);
 

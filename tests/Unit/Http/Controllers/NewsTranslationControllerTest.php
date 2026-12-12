@@ -39,6 +39,14 @@ class NewsTranslationControllerTest extends TestCase
         $this->getJson('/news/5/translation', ['Accept' => 'application/json'])->assertUnauthorized();
     }
 
+    public function test_title_longer_than_the_column_is_refused(): void
+    {
+        $this->app->instance(NewsTranslationService::class, new NewsTranslationService());
+
+        $this->postJson('/news/5/translation', ['title' => str_repeat('я', 256), 'content' => 'C', 'lock' => str_repeat('a', 32)], $this->headers())
+            ->assertStatus(422)->assertJsonValidationErrors('title');
+    }
+
     public function test_update_passes_the_body_and_keeps_the_service_status(): void
     {
         $body = ['title' => 'T', 'content' => 'C', 'lock' => str_repeat('a', 32)];

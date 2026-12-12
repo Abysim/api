@@ -19,7 +19,7 @@ class NewsUndoTool extends BigCatsTool
     public function handle(Request $request, NewsFilterService $service): Response
     {
         $v = Validator::validate($this->input($request), [
-            'run' => ['required', 'string', 'max:64', 'regex:/^[\w.-]+$/'],
+            'run' => ['required', 'string', 'max:64', 'regex:/^[\w.-]+$/D'],
             'ids' => 'required|array|min:1|max:50',
             'ids.*' => 'integer|min:1',
             'apply' => 'boolean',

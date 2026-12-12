@@ -19,7 +19,7 @@ class NewsClearOldTool extends BigCatsTool
     public function handle(Request $request, NewsFilterService $service): Response
     {
         $v = Validator::validate($this->input($request), [
-            'run' => ['required', 'string', 'max:64', 'regex:/^[\w.-]+$/'],
+            'run' => ['required', 'string', 'max:64', 'regex:/^[\w.-]+$/D'],
             'days' => 'integer|min:1|max:365',
             'apply' => 'boolean',
         ]);

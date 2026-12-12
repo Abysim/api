@@ -10,6 +10,14 @@ use Throwable;
 class Handler extends ExceptionHandler
 {
     /**
+     * Rejected OAuth tokens and requests (bad bearer, bad grant) are client errors, not app errors to log.
+     */
+    protected $dontReport = [
+        \League\OAuth2\Server\Exception\OAuthServerException::class,
+        \Laravel\Passport\Exceptions\OAuthServerException::class,
+    ];
+
+    /**
      * The list of the inputs that are never flashed to the session on validation exceptions.
      *
      * @var array<int, string>

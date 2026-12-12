@@ -98,7 +98,7 @@ class McpToolsTest extends TestCase
     {
         $filter = Mockery::mock(NewsFilterService::class);
         $this->app->instance(NewsFilterService::class, $filter);
-        $filter->shouldReceive('pendingCount')->andReturn(0, NewsFilterService::MAX_SHEET_PENDING + 1);
+        $filter->shouldReceive('pendingSize')->andReturn([0, 0], [NewsFilterService::MAX_SHEET_PENDING + 1, 10], [5, NewsFilterService::MAX_SHEET_BYTES + 1]);
         $filter->shouldReceive('dump')->once()->andReturn(['pending' => [], 'recent' => []]);
         $filter->shouldReceive('sheet')->once()->with(['pending' => [], 'recent' => []], 40, 0)->andReturn("pending: 0\n");
         $filter->shouldReceive('apply')->once()
@@ -111,12 +111,15 @@ class McpToolsTest extends TestCase
 
         BigCatsServer::tool(NewsQueueTool::class)->assertSee('pending: 0');
         BigCatsServer::tool(NewsQueueTool::class, ['limit' => 101])->assertHasErrors();
-        BigCatsServer::tool(NewsQueueTool::class)->assertHasErrors(['901 pending items, more than one sheet can hold (900): run news_clear_old first']);
+        BigCatsServer::tool(NewsQueueTool::class)->assertHasErrors(['901 pending items (0.0 MB of text), more than one sheet can hold (900 items, 5.0 MB): run news_clear_old first']);
+        BigCatsServer::tool(NewsQueueTool::class)->assertHasErrors(['5 pending items (5.0 MB of text), more than one sheet can hold (900 items, 5.0 MB): run news_clear_old first']);
         BigCatsServer::tool(NewsApplyTool::class, ['run' => 'r1', 'decisions' => ['7' => ['to' => 9, 'step' => 'offtopic', 'reason' => ' pets ']]])
             ->assertSee('would go to 9');
         BigCatsServer::tool(NewsApplyTool::class, ['run' => 'r1', 'decisions' => ['7' => ['to' => 5, 'step' => 'x', 'reason' => 'x']]])->assertHasErrors();
         BigCatsServer::tool(NewsApplyTool::class, ['run' => 'r1', 'decisions' => ['x' => ['to' => 4, 'step' => 'ad', 'reason' => 'x']]])
             ->assertHasErrors(['decisions: "x" is not a news id']);
+        BigCatsServer::tool(NewsApplyTool::class, ['run' => 'r1', 'decisions' => ["7\n" => ['to' => 4, 'step' => 'ad', 'reason' => 'x']]])->assertHasErrors();
+        BigCatsServer::tool(PhotoApplyTool::class, ['run' => 'r1', 'decisions' => ["7\n" => ['to' => 4, 'step' => 'gone', 'reason' => 'x']]])->assertHasErrors();
         BigCatsServer::tool(NewsClearOldTool::class, ['run' => 'r1'])->assertSee('older than 7 days');
         BigCatsServer::tool(NewsClearOldTool::class, [])->assertHasErrors();
         BigCatsServer::tool(NewsUndoTool::class, ['run' => 'r1', 'ids' => [3, 3]])->assertHasErrors(['no run file r1']);

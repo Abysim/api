@@ -27,7 +27,7 @@ class NewsTranslationSaveTool extends BigCatsTool
     {
         return [
             'id' => $schema->integer()->min(1)->required(),
-            'title' => $schema->string()->max(1000)->required()->description('New publish_title.'),
+            'title' => $schema->string()->max(255)->required()->description('New publish_title.'),
             'content' => $schema->string()->required()->description('New publish_content (Markdown).'),
             'lock' => $schema->string()->min(32)->max(32)->required()->description('lock from news_translation_get.'),
             'cycles' => $schema->integer()->min(0)->max(64)->description('QA cycles, stored as analysis_count.'),

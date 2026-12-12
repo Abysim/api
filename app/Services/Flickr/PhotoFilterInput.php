@@ -14,7 +14,7 @@ class PhotoFilterInput
 {
     public const MAX_QUEUE = 200;
     public const MAX_GONE = 50;
-    private const RUN = ['string', 'max:64', 'regex:/^[\w.-]+$/'];
+    private const RUN = ['string', 'max:64', 'regex:/^[\w.-]+$/D'];
 
     /** limit, offset, fresh, format (json|text) and gone ("id:code,id:code" from the gone check). */
     public static function queue(array $input): array
@@ -24,7 +24,7 @@ class PhotoFilterInput
             'offset' => 'integer|min:0',
             'format' => 'in:json,text',
             'fresh' => 'boolean',
-            'gone' => ['string', 'max:20000', 'regex:/^\d+:\d+(,\d+:\d+)*$/'],
+            'gone' => ['string', 'max:20000', 'regex:/^\d+:\d+(,\d+:\d+)*$/D'],
         ]);
         $gone = [];
         foreach (array_filter(explode(',', $v['gone'] ?? '')) as $pair) {
@@ -47,7 +47,7 @@ class PhotoFilterInput
         $v = Validator::validate($input, [
             'limit' => 'integer|min:1|max:' . self::MAX_GONE,
             'offset' => 'integer|min:0',
-            'ids' => ['string', 'max:20000', 'regex:/^\d+(,\d+)*$/'],
+            'ids' => ['string', 'max:20000', 'regex:/^\d+(,\d+)*$/D'],
         ]);
         $ids = isset($v['ids']) ? array_map('intval', explode(',', $v['ids'])) : [];
 
@@ -66,19 +66,19 @@ class PhotoFilterInput
             'apply' => 'boolean',
             'decisions' => 'array|max:50',
             'decisions.*.to' => 'required|integer|in:' . FlickrPhotoStatus::REJECTED_MANUALLY->value . ',' . FlickrPhotoStatus::REMOVED_BY_AUTHOR->value,
-            'decisions.*.step' => ['required', 'string', 'max:32', 'regex:/^[a-z-]+$/'],
+            'decisions.*.step' => ['required', 'string', 'max:32', 'regex:/^[a-z-]+$/D'],
             'decisions.*.reason' => 'required|string|max:200',
             'titles' => 'array|max:100',
             'titles.*' => 'array',
             'titles.*.title' => 'nullable|string|min:1|max:255',
-            'titles.*.tags' => ['nullable', 'string', 'max:255', 'regex:/^#[\p{L}\p{N}_]+(?: #[\p{L}\p{N}_]+)*$/u'],
+            'titles.*.tags' => ['nullable', 'string', 'max:255', 'regex:/^#[\p{L}\p{N}_]+(?: #[\p{L}\p{N}_]+)*$/uD'],
             'titles.*.reason' => 'nullable|string|max:200',
             'kept' => 'array|max:1000',
             'kept.*' => 'integer|min:1',
         ]);
         foreach (['decisions', 'titles'] as $key) {
             foreach (array_keys($v[$key] ?? []) as $id) {
-                if (!preg_match('/^[1-9]\d*$/', (string) $id)) {
+                if (!preg_match('/^[1-9]\d*$/D', (string) $id)) {
                     throw new InvalidPhotoInput("$key: \"$id\" is not a photo id");
                 }
             }

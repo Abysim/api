@@ -16,11 +16,11 @@ class McpServerAuthTest extends TestCase
         config(['passport.private_key' => $private, 'passport.public_key' => openssl_pkey_get_details($key)['key']]);
     }
 
-    private function rpc(string $method, array $params = []): \Illuminate\Testing\TestResponse
+    private function rpc(string $method, array $params = [], bool $bearer = true): \Illuminate\Testing\TestResponse
     {
         return $this->postJson('/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => $method, 'params' => $params], [
             'Accept' => 'application/json, text/event-stream',
-        ]);
+        ] + ($bearer ? ['Authorization' => 'Bearer test'] : []));
     }
 
     private function user(int $id): User
@@ -30,7 +30,7 @@ class McpServerAuthTest extends TestCase
 
     public function test_without_a_token_answers_401_with_resource_metadata(): void
     {
-        $response = $this->rpc('initialize');
+        $response = $this->rpc('initialize', [], false);
 
         $response->assertStatus(401);
         $this->assertStringContainsString(
@@ -56,6 +56,10 @@ class McpServerAuthTest extends TestCase
 
         Passport::actingAs($this->user(User::OWNER_ID), [], 'api');
         $this->rpc('initialize')->assertStatus(403);
+
+        // Passport's guard also takes a laravel_token cookie (forgeable with APP_KEY); without a bearer: refused.
+        Passport::actingAs($this->user(User::OWNER_ID), ['mcp:use'], 'api');
+        $this->rpc('initialize', [], false)->assertStatus(403);
     }
 
     public function test_owner_with_the_scope_gets_the_server_and_its_tools(): void
