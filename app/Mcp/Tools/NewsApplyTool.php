@@ -23,7 +23,7 @@ class NewsApplyTool extends BigCatsTool
         $v = Validator::validate($input, [
             'run' => ['required', 'string', 'max:64', 'regex:/^[\w.-]+$/D'],
             'apply' => 'boolean',
-            'decisions' => 'array|max:50',
+            'decisions' => 'array|max:20',
             'decisions.*.to' => 'required|integer|in:' . NewsStatus::REJECTED_MANUALLY->value . ',' . NewsStatus::REJECTED_AS_OFF_TOPIC->value,
             'decisions.*.step' => 'nullable|string|max:32',
             'decisions.*.reason' => 'nullable|string|max:200',
@@ -48,7 +48,7 @@ class NewsApplyTool extends BigCatsTool
         return [
             'run' => $schema->string()->pattern('^[A-Za-z0-9_.-]+$')->max(64)->required()->description('Run id, the same for every call of one run.'),
             'apply' => $schema->boolean()->description('true to make the changes; default false (dry run).'),
-            'decisions' => $schema->object()->description('Up to 50: {"<news id>": {"to": 4 or 9, "step": "offtopic|duplicate|no-text|ad|attack|zoo|cougar|viral|ai-site|death", "reason": "<80 chars; user-confirmed ones start with user:>"}}.'),
+            'decisions' => $schema->object()->description('Up to 20 (one call must finish within a minute): {"<news id>": {"to": 4 or 9, "step": "offtopic|duplicate|no-text|ad|attack|zoo|cougar|viral|ai-site|death", "reason": "<80 chars; user-confirmed ones start with user:>"}}.'),
             'kept' => $schema->array()->items($schema->integer()->min(1))->description('Ids judged keep; added to the run file\'s list for news_followup.'),
         ];
     }

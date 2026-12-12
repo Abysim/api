@@ -444,7 +444,7 @@ class NewsFilterService
     }
 
     /**
-     * The skill's undo recipe for up to 50 items of a run: a declined item goes back through
+     * The skill's undo recipe for items of a run: a declined item goes back through
      * NewsController::restore(), which posts a new review message; an item the run cleared as old is set back to 3
      * (its review message was kept). Items changed since are skipped. Null when the run file doesn't exist.
      */
@@ -551,7 +551,8 @@ class NewsFilterService
             return null;
         }
 
-        $decisions = $data['decisions'] ?? [];
+        // Undone declines count as reversed, as when the SSH recipe left them in decisions.
+        $decisions = ($data['decisions'] ?? []) + ($data['undone'] ?? []);
         $kept = $data['kept'] ?? [];
         $out = ['run ' . ($data['run'] ?? $run) . ': ' . count($decisions) . ' decisions, ' . count($kept) . ' kept'];
         if (!empty($data['old']['ids'])) {

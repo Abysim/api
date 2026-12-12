@@ -11,7 +11,7 @@ abstract class BigCatsTool extends Tool
 {
     /**
      * Tool arguments as the HTTP endpoints see them: the MCP transport reads the raw body, so TrimStrings and
-     * ConvertEmptyStringsToNull don't run.
+     * ConvertEmptyStringsToNull don't run. Empty top-level arguments are dropped, as an absent query parameter.
      */
     protected function input(Request $request): array
     {
@@ -28,7 +28,7 @@ abstract class BigCatsTool extends Tool
             return $value;
         };
 
-        return $clean($request->all());
+        return array_filter($clean($request->all()), fn ($v) => $v !== null);
     }
 
     /** A Telegram note after a write that changed something (result ['applied' => true, 'lines' => [...]]). */

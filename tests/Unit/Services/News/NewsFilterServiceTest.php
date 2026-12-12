@@ -22,6 +22,7 @@ class NewsFilterServiceTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        $this->travelTo(now()->startOfSecond());
         config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
         DB::purge('sqlite');
         Schema::create('news', function (Blueprint $t) {
@@ -160,16 +161,18 @@ class NewsFilterServiceTest extends TestCase
         $this->news(1, ['status' => 4]);
         $this->news(2, ['status' => 5]);
         $this->news(3, ['status' => 3]);
+        $this->news(4, ['status' => 3]);
         File::ensureDirectoryExists("{$this->storage}/app/news-filter");
         file_put_contents("{$this->storage}/app/news-filter/2026-12-12-1000.json", json_encode([
             'run' => '2026-12-12-1000', 'decisions' => ['3' => ['to' => 4, 'step' => 'ad', 'reason' => 'x']], 'kept' => [1, 2],
+            'undone' => ['4' => ['to' => 4, 'step' => 'zoo', 'reason' => 'x', 'undone_at' => '2026-12-12 11:00:00']],
         ]));
 
         $text = $this->service->followup(null);
 
         $this->assertStringContainsString("kept, user rejected: 1\n#1 status 4", $text);
         $this->assertStringContainsString("kept, user approved or translating: 1\n#2 status 5", $text);
-        $this->assertStringContainsString("declined by the skill, reversed by user: 1\n#3 status 3 (ad)", $text);
+        $this->assertStringContainsString("declined by the skill, reversed by user: 2\n#3 status 3 (ad) | news 3\n#4 status 3 (zoo) | news 4", $text);
         $this->assertNull($this->service->followup('nope'));
     }
 }

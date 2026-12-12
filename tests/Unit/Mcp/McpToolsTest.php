@@ -52,6 +52,14 @@ class McpToolsTest extends TestCase
             ->assertOk()->assertHasNoErrors()->assertSee('photos in review: 0');
     }
 
+    public function test_empty_or_null_arguments_count_as_absent(): void
+    {
+        $this->photos->shouldReceive('queue')->once()->with(50, 0, false)->andReturn(['queue' => []]);
+        $this->photos->shouldReceive('sheet')->once()->with(['queue' => []], [])->andReturn('photos in review: 0');
+
+        BigCatsServer::tool(PhotoQueueTool::class, ['gone' => '', 'limit' => null])->assertHasNoErrors()->assertSee('photos in review: 0');
+    }
+
     public function test_queue_rejects_a_too_big_batch(): void
     {
         $this->photos->shouldNotReceive('queue');
@@ -129,7 +137,8 @@ class McpToolsTest extends TestCase
         BigCatsServer::tool(NewsClearOldTool::class, ['run' => 'r1', 'days' => 6])->assertHasErrors();
         BigCatsServer::tool(NewsClearOldTool::class, [])->assertHasErrors();
         BigCatsServer::tool(NewsUndoTool::class, ['run' => 'r1', 'ids' => [3, 3]])->assertHasErrors(['no run file r1']);
-        BigCatsServer::tool(NewsUndoTool::class, ['run' => 'r1', 'ids' => range(1, 51)])->assertHasErrors();
+        BigCatsServer::tool(NewsUndoTool::class, ['run' => 'r1', 'ids' => range(1, 11)])->assertHasErrors();
+        BigCatsServer::tool(NewsApplyTool::class, ['run' => 'r1', 'decisions' => array_fill_keys(range(1, 21), ['to' => 4, 'step' => 'ad', 'reason' => 'x'])])->assertHasErrors();
         BigCatsServer::tool(NewsFollowupTool::class)->assertSee('run r1');
         BigCatsServer::tool(NewsItemTool::class, ['id' => 8])->assertSee('"title":"Рись"');
     }
@@ -140,7 +149,7 @@ class McpToolsTest extends TestCase
         $this->news->shouldReceive('show')->with(6)->andReturn(null);
         $this->news->shouldReceive('show')->with(7)->andReturn(['publish_title' => 'Лев']);
         $this->news->shouldReceive('update')->once()
-            ->with(5, ['id' => 5, 'title' => 'T', 'content' => 'C', 'lock' => str_repeat('b', 32), 'outcome' => null], ['via' => 'mcp'], true)
+            ->with(5, ['id' => 5, 'title' => 'T', 'content' => 'C', 'lock' => str_repeat('b', 32)], ['via' => 'mcp'], true)
             ->andReturn([409, ['error' => 'optimistic lock failed']]);
 
         BigCatsServer::tool(NewsTranslationGetTool::class, ['id' => 5])->assertHasNoErrors()->assertSee(str_repeat('a', 32));

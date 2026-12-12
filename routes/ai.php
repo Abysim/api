@@ -29,4 +29,4 @@ Route::prefix('oauth')->name('passport.')->group(function () {
     });
 });
 
-Mcp::web('/mcp', BigCatsServer::class)->middleware(['throttle:120,1', 'auth:api', EnsureMcpOwner::class]);
+Mcp::web('/mcp', BigCatsServer::class)->middleware(['auth:api', EnsureMcpOwner::class]);
