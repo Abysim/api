@@ -17,7 +17,7 @@ class CleanNewsContentJob implements ShouldQueue
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
     public int $tries = 2;
-    public int $timeout = 60;
+    public int $timeout = 120;
 
     protected int $id;
     protected string $mode;
@@ -116,17 +116,23 @@ class CleanNewsContentJob implements ShouldQueue
         }
     }
 
-    private function cleanViaAI(string $text): ?string
+    private function cleanViaAI(string $text): string
     {
         $response = OpenAI::chat()->create([
-            'model' => 'gpt-5-mini',
+            'model' => 'gpt-5.6-terra',
+            'reasoning_effort' => 'medium',
             'messages' => [
                 ['role' => 'system', 'content' => NewsController::getPrompt('cleaner')],
                 ['role' => 'user', 'content' => $text],
             ],
         ]);
 
-        return $response->choices[0]->message->content ?? null;
+        $content = $response->choices[0]->message->content ?? '';
+        if (trim($content) === '') {
+            throw new \RuntimeException('AI cleanup returned no text');
+        }
+
+        return $content;
     }
 
     public function failed(?\Throwable $exception): void
