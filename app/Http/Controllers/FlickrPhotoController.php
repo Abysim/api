@@ -1005,7 +1005,7 @@ class FlickrPhotoController extends Controller
         $model->status = FlickrPhotoStatus::REJECTED_BY_CLASSIFICATION;
         $model->save();
 
-        Request::sendPhoto([
+        $response = Request::sendPhoto([
             'chat_id' => explode(',', config('telegram.admins'))[0],
             'caption' => $model->title . "\n" . implode(' ', $model->tags),
             'photo' => $model->getFileUrl(),
@@ -1015,6 +1015,12 @@ class FlickrPhotoController extends Controller
                 ['text' => '❌Delete', 'callback_data' => 'flickr_delete ' . $model->id]
             ]),
         ]);
+
+        if ($response->isOk()) {
+            Log::info($model->id . ': Classification reject message sent: ' . $response->getResult()->getMessageId());
+        } else {
+            Log::error($model->id . ': Classification reject message fail! ' . $response->getDescription());
+        }
     }
 
     /**
