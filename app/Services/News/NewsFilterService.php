@@ -335,7 +335,8 @@ class NewsFilterService
      */
     /**
      * The 🧹Clean button for each id: queues CleanNewsContentJob in manual mode, which also sends a translated
-     * article back to translation. Skips what the button skips: news already cleaned or being processed.
+     * article back to translation. Only where the button is: on the review message of news in review that isn't
+     * cleaned (the bot hides it while the item is being processed).
      */
     public function clean(array $ids, bool $apply): array
     {
@@ -347,8 +348,8 @@ class NewsFilterService
                 $lines[] = "#$id not found";
             } elseif ($news->is_content_cleaned) {
                 $lines[] = "#$id skipped (already cleaned)";
-            } elseif ($news->status === NewsStatus::BEING_PROCESSED) {
-                $lines[] = "#$id skipped (being processed)";
+            } elseif ($news->status !== NewsStatus::PENDING_REVIEW) {
+                $lines[] = "#$id skipped (status {$news->status->value}: no Clean button)";
             } else {
                 $again = $news->is_translated && $news->language !== 'uk' ? ', then translated again' : '';
                 if ($apply) {

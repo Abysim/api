@@ -16,13 +16,13 @@ class NewsEditTool extends BigCatsTool
 {
     protected string $name = 'news_edit';
 
-    protected string $description = "The admin's news edit form: sets the given fields and saves, as the Save button does (the bot's review caption refreshes). Without id, the create form: platform, external_id, language, author, status and date are needed (defaults article, -, en, app name, 3, today). Returns the record.";
+    protected string $description = "The admin's news edit form: sets the given fields and saves, as the Save button does (the bot's review caption refreshes). Without id, the create form: external_id, publish_title, publish_content, link and source are needed; platform, language, author, status and date default to article, en, the app name, 3 and today. An empty string empties a field, as in the form. Returns the record.";
 
     /** The fields of the admin's edit form, with its rules. */
     public const FIELDS = [
         'publish_title' => 'nullable|string|max:255',
         'publish_content' => 'nullable|string',
-        'date' => 'date',
+        'date' => 'sometimes|required|date',
         'publish_tags' => 'nullable|string|max:255',
         'media' => 'nullable|string|max:1024',
         'source' => 'nullable|string|max:255',
@@ -43,9 +43,17 @@ class NewsEditTool extends BigCatsTool
 
     public function handle(Request $request): Response
     {
-        $input = $request->all();
-        $v = Validator::validate($input, ['id' => 'integer|min:1', 'status' => [new Enum(NewsStatus::class)]] + self::FIELDS + self::CREATE);
-        if (isset($v['id'])) {
+        // Like the form: text is trimmed and an emptied field is saved as null.
+        $input = array_map(fn ($value) => is_string($value) && trim($value) === '' ? null : (is_string($value) ? trim($value) : $value), $request->all());
+        $create = !isset($input['id']);
+        $rules = ['id' => 'integer|min:1', 'status' => [new Enum(NewsStatus::class)]] + self::FIELDS + self::CREATE;
+        if ($create) {
+            foreach (['external_id', 'publish_title', 'publish_content', 'link', 'source'] as $field) {
+                $rules[$field] = 'required|' . $rules[$field];
+            }
+        }
+        $v = Validator::validate($input, $rules);
+        if (!$create) {
             $news = News::find($v['id']);
             if ($news === null) {
                 return Response::error("news {$v['id']} not found");
@@ -53,8 +61,7 @@ class NewsEditTool extends BigCatsTool
             $v = array_intersect_key($v, self::FIELDS);
         } else {
             $news = new News();
-            $v += ['platform' => 'article', 'external_id' => '-', 'language' => 'en', 'author' => config('app.name'),
-                'status' => 3, 'date' => now()->toDateString()];
+            $v += ['platform' => 'article', 'language' => 'en', 'author' => config('app.name'), 'status' => 3, 'date' => now()->toDateString()];
         }
         if ($v === []) {
             return Response::error('no field to change');

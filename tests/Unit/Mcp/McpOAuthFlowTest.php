@@ -81,7 +81,7 @@ class McpOAuthFlowTest extends TestCase
         $clientId = $this->register();
         $token = $this->token(User::OWNER_ID, $clientId);
 
-        $this->mcp($token['access_token'])->assertOk()->assertJsonCount(23, 'result.tools');
+        $this->mcp($token['access_token'])->assertOk()->assertJsonCount(26, 'result.tools');
 
         $refreshed = $this->postJson('/oauth/token', ['grant_type' => 'refresh_token', 'client_id' => $clientId, 'refresh_token' => $token['refresh_token']])
             ->assertOk()->json();

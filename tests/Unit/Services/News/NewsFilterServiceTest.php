@@ -70,8 +70,8 @@ class NewsFilterServiceTest extends TestCase
             '#1 would be cleaned | news 1',
             '#2 would be cleaned, then translated again | Лев',
             '#3 skipped (already cleaned)',
-            '#4 would be cleaned | news 4',
-            '#5 skipped (being processed)',
+            '#4 skipped (status 5: no Clean button)',
+            '#5 skipped (status 10: no Clean button)',
             '#99 not found',
         ], $dry['lines']);
         Bus::assertNothingDispatched();

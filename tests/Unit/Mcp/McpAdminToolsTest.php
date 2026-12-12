@@ -8,6 +8,9 @@ use App\Jobs\NewsJob;
 use App\Mcp\McpNotifier;
 use App\Mcp\Servers\BigCatsServer;
 use App\Mcp\Tools\AdminStatsTool;
+use App\Mcp\Tools\ArtisanTool;
+use App\Mcp\Tools\LogsTool;
+use App\Mcp\Tools\QueueJobsTool;
 use App\Mcp\Tools\BotCommandTool;
 use App\Mcp\Tools\NewsActionTool;
 use App\Mcp\Tools\NewsEditTool;
@@ -99,13 +102,19 @@ class McpAdminToolsTest extends TestCase
 
     public function test_news_edit_and_create(): void
     {
-        $this->notes->shouldReceive('applied')->twice();
-        DB::table('news')->insert(['id' => 1, 'publish_title' => 'Old', 'language' => 'uk']);
+        $this->notes->shouldReceive('applied')->times(3);
+        DB::table('news')->insert(['id' => 1, 'publish_title' => 'Old', 'language' => 'uk', 'analysis' => 'a',
+            'media' => 'https://api.telegram.org/file/bot123:ABC-def/photos/x.jpg']);
 
         BigCatsServer::tool(NewsEditTool::class, ['id' => 1, 'publish_title' => 'Новий', 'is_deepest' => true, 'status' => 5])
             ->assertSee('"publish_title":"Новий"')->assertSee('"is_deepest":true')->assertSee('"status":3');
         BigCatsServer::tool(NewsEditTool::class, ['id' => 1])->assertHasErrors(['no field to change']);
-        BigCatsServer::tool(NewsEditTool::class, ['publish_title' => 'Стаття', 'publish_content' => 'Текст', 'external_id' => 'x1'])
+        BigCatsServer::tool(NewsEditTool::class, ['id' => 1, 'analysis' => ' '])->assertSee('"analysis":null')
+            ->assertSee('api.telegram.org/file/bot<token>/photos/x.jpg')->assertDontSee('123:ABC');
+        BigCatsServer::tool(NewsEditTool::class, ['id' => 1, 'date' => ''])->assertHasErrors();
+        BigCatsServer::tool(NewsEditTool::class, ['publish_title' => 'Стаття', 'publish_content' => 'Текст'])->assertHasErrors();
+        BigCatsServer::tool(NewsEditTool::class, ['publish_title' => 'Стаття', 'publish_content' => 'Текст', 'external_id' => 'x1',
+            'link' => 'https://bigcats.org.ua/x', 'source' => 'bigcats'])
             ->assertSee('"platform":"article"')->assertSee('"status":3');
         $this->assertSame('x1', DB::table('news')->where('id', 2)->value('external_id'));
         BigCatsServer::tool(NewsEditTool::class, ['id' => 1, 'publish_title' => str_repeat('a', 256)])->assertHasErrors();
@@ -147,6 +156,9 @@ class McpAdminToolsTest extends TestCase
         BigCatsServer::tool(PhotoActionTool::class, ['id' => 6, 'action' => 'reset_title'])->assertSee('"publish_title":"Lion"');
         BigCatsServer::tool(PhotoActionTool::class, ['id' => 6, 'action' => 'clear_title'])->assertSee('"publish_title":null');
         BigCatsServer::tool(PhotoActionTool::class, ['id' => 9, 'action' => 'approve'])->assertHasErrors(['photo 9 not found']);
+        // Approved now: Cancel Approval and Send to Review, no Approve.
+        BigCatsServer::tool(PhotoActionTool::class, ['id' => 5, 'action' => 'approve'])->assertHasErrors(['photo 5 (status 5): no approve button in this state']);
+        BigCatsServer::tool(PhotoActionTool::class, ['id' => 6, 'action' => 'cancel'])->assertHasErrors();
     }
 
     public function test_photo_list(): void
@@ -168,6 +180,79 @@ class McpAdminToolsTest extends TestCase
             ->assertSee('"News Articles"')->assertSee('{"label":"Pending Review","value":"1"}')->assertSee('"News Daily Trend"');
     }
 
+    private function jobArgs(NewsJob $job): array
+    {
+        $r = new \ReflectionObject($job);
+
+        return array_map(fn ($p) => $r->getProperty($p)->getValue($job), ['load', 'force', 'lang']);
+    }
+
+    public function test_queue_jobs(): void
+    {
+        $this->notes->shouldReceive('applied')->once();
+        Schema::create('jobs', function (Blueprint $t) {
+            $t->id();
+            $t->string('queue')->default('default');
+            $t->longText('payload');
+            $t->unsignedTinyInteger('attempts')->default(0);
+            $t->unsignedInteger('reserved_at')->nullable();
+            $t->unsignedInteger('available_at')->default(0);
+            $t->unsignedInteger('created_at')->default(0);
+        });
+        Schema::create('failed_jobs', function (Blueprint $t) {
+            $t->id();
+            $t->string('uuid')->unique();
+            $t->longText('payload');
+            $t->longText('exception');
+            $t->timestamp('failed_at')->useCurrent();
+        });
+        $payload = json_encode(['displayName' => 'App\\Jobs\\TranslateNewsJob', 'data' => ['command' => 'O:24:"App\\Jobs\\TranslateNewsJob":1:{s:2:"id";i:42;}']]);
+        DB::table('jobs')->insert(['id' => 3, 'payload' => $payload]);
+        DB::table('failed_jobs')->insert(['uuid' => '0b3a1f5e-8c1d-4c55-9a8f-2f4d7b1e6a90', 'payload' => $payload, 'exception' => "RuntimeException: boom\n#0 trace"]);
+
+        BigCatsServer::tool(QueueJobsTool::class, ['action' => 'list'])->assertSee('"item_id":42')->assertSee('TranslateNewsJob');
+        BigCatsServer::tool(QueueJobsTool::class, ['action' => 'failed'])->assertSee('"error":"RuntimeException: boom"');
+        BigCatsServer::tool(QueueJobsTool::class, ['action' => 'delete', 'id' => 3])->assertSee('job 3 deleted');
+        BigCatsServer::tool(QueueJobsTool::class, ['action' => 'retry', 'uuid' => 'all'])->assertHasErrors();
+    }
+
+    public function test_logs_mask_secrets(): void
+    {
+        $dir = sys_get_temp_dir() . '/mcp-logs-' . bin2hex(random_bytes(4));
+        $this->app->useStoragePath($dir);
+        @mkdir("$dir/logs", 0777, true);
+        file_put_contents("$dir/logs/laravel-2026-12-12.log", implode("\n", [
+            '[2026-12-12 10:00:00] local.INFO: 5: Updating news',
+            '[2026-12-12 10:01:00] local.INFO: Request:{"handle":"a","secret":"s3cr3t"}',
+            '[2026-12-12 10:02:00] local.INFO: url https://api.telegram.org/file/bot123:ABC/x.jpg',
+        ]) . "\n");
+
+        BigCatsServer::tool(LogsTool::class, [])->assertSee('"file":"laravel-2026-12-12.log"');
+        BigCatsServer::tool(LogsTool::class, ['file' => 'laravel-2026-12-12.log', 'lines' => 2])
+            ->assertSee('"secret":"<secret>"')->assertSee('bot<token>/x.jpg')->assertDontSee('Updating news')->assertDontSee('s3cr3t');
+        BigCatsServer::tool(LogsTool::class, ['file' => 'laravel-2026-12-12.log', 'grep' => 'Updating'])->assertSee('Updating news');
+        BigCatsServer::tool(LogsTool::class, ['file' => '../.env'])->assertHasErrors();
+        array_map('unlink', glob("$dir/logs/*"));
+        rmdir("$dir/logs");
+        rmdir($dir);
+    }
+
+    public function test_artisan_reads_output_and_refuses_other_commands(): void
+    {
+        $dir = sys_get_temp_dir() . '/mcp-artisan-' . bin2hex(random_bytes(4));
+        $this->app->useStoragePath($dir);
+        @mkdir("$dir/app/mcp-artisan", 0777, true);
+        file_put_contents("$dir/app/mcp-artisan/20261212-100000-abcdef.log", "Done.\n");
+
+        BigCatsServer::tool(ArtisanTool::class, ['output' => '20261212-100000-abcdef'])->assertSee('"running":false')->assertSee('Done.');
+        BigCatsServer::tool(ArtisanTool::class, ['command' => 'migrate:fresh'])->assertHasErrors();
+        BigCatsServer::tool(ArtisanTool::class, ['output' => '../../.env'])->assertHasErrors();
+        array_map('unlink', glob("$dir/app/mcp-artisan/*"));
+        rmdir("$dir/app/mcp-artisan");
+        rmdir("$dir/app");
+        rmdir($dir);
+    }
+
     public function test_bot_commands(): void
     {
         Bus::fake();
@@ -176,8 +261,8 @@ class McpAdminToolsTest extends TestCase
         BigCatsServer::tool(BotCommandTool::class, ['command' => 'excludetag', 'args' => 'Zoo  CAPTIVE'])->assertSee('excluded: zoo captive');
         BigCatsServer::tool(BotCommandTool::class, ['command' => 'deleteexcludedtag', 'args' => 'Zoo'])->assertSee('removed: Zoo');
         BigCatsServer::tool(BotCommandTool::class, ['command' => 'showexcludedtags'])->assertSee('captive');
-        BigCatsServer::tool(BotCommandTool::class, ['command' => 'news', 'args' => '1 1 uk'])->assertSee('news job queued');
-        Bus::assertDispatched(NewsJob::class);
+        BigCatsServer::tool(BotCommandTool::class, ['command' => 'news', 'args' => '1 0  uk'])->assertSee('news job queued');
+        Bus::assertDispatched(NewsJob::class, fn (NewsJob $job) => $this->jobArgs($job) === [true, false, 'uk']);
         BigCatsServer::tool(BotCommandTool::class, ['command' => 'start'])->assertHasErrors();
     }
 }

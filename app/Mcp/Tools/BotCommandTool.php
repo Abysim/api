@@ -26,7 +26,7 @@ class BotCommandTool extends BigCatsTool
     public function handle(Request $request): Response
     {
         $v = Validator::validate($this->input($request), ['command' => ['required', Rule::in(self::COMMANDS)], 'args' => 'string|max:1000']);
-        $words = array_values(array_filter(explode(' ', $v['args'] ?? '')));
+        $words = preg_split('/\s+/', $v['args'] ?? '', -1, PREG_SPLIT_NO_EMPTY);
 
         switch ($v['command']) {
             case 'excludetag':

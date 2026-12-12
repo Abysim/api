@@ -2,7 +2,7 @@
 
 namespace App\Mcp\Tools;
 
-use App\Filament\Resources\FlickrPhotoResource;
+use App\Enums\FlickrPhotoStatus;
 use App\Http\Controllers\FlickrPhotoController;
 use App\Models\FlickrPhoto;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
@@ -18,18 +18,18 @@ class PhotoActionTool extends BigCatsTool
 {
     protected string $name = 'photo_action';
 
-    protected string $description = "Does to a Flickr photo what the Telegram bot's buttons and the admin page do, right away: approve, decline, review (✅Review / Send to Review: back to review, reprocessed), cancel (Cancel Approval), delete (deletes the file and the review message), original (returns the original title, tags and description), translate_title, reset_title, add_tag_to_title, clear_title, title / tags (set publish_title or publish_tags to `value`), find_replace (replace `search` with `value` in publish_title). Returns the photo's state afterwards.";
+    protected string $description = "Does to a Flickr photo what the Telegram bot's buttons and the admin page do, right away: approve and decline (photos in review), review (✅Review / Send to Review, for approved and declined photos: back to review, reprocessed), cancel (Cancel Approval, approved photos), delete (the ❌Delete on duplicate and classifier notices: deletes the photo's file), original (returns the original title, tags and description), translate_title, reset_title, add_tag_to_title, clear_title, title / tags (set publish_title or publish_tags to `value`), find_replace (replace `search` with `value` in publish_title). Returns the photo's state afterwards.";
 
-    public const BUTTONS = ['approve', 'decline', 'review', 'cancel', 'delete'];
+    public const BUTTONS = ['approve', 'decline', 'review', 'cancel'];
 
-    private const ACTIONS = [...self::BUTTONS, 'original', 'translate_title', 'reset_title', 'add_tag_to_title', 'clear_title', 'title', 'tags', 'find_replace'];
+    private const ACTIONS = [...self::BUTTONS, 'delete', 'original', 'translate_title', 'reset_title', 'add_tag_to_title', 'clear_title', 'title', 'tags', 'find_replace'];
 
     public function handle(Request $request, FlickrPhotoController $controller): Response
     {
-        $v = Validator::validate($request->all(), [
+        $v = Validator::validate($this->input($request), [
             'id' => 'required|integer|min:1',
             'action' => ['required', Rule::in(self::ACTIONS)],
-            'value' => 'required_if:action,tags|nullable|string|max:255',
+            'value' => 'required_if:action,title,tags|string|max:255',
             'search' => 'required_if:action,find_replace|string|max:100',
         ]);
         $photo = FlickrPhoto::find($v['id']);
@@ -38,8 +38,22 @@ class PhotoActionTool extends BigCatsTool
         }
 
         $action = $v['action'];
+        $status = $photo->status;
+        $allowed = match ($action) {
+            'approve', 'decline' => $status === FlickrPhotoStatus::PENDING_REVIEW,
+            'cancel' => $status === FlickrPhotoStatus::APPROVED,
+            'review' => $status === FlickrPhotoStatus::APPROVED || in_array($status->value, FlickrPhotoStatus::reviewableRejectedValues(), true),
+            default => true,
+        };
+        if (!$allowed) {
+            return Response::error("photo {$photo->id} (status {$status->value}): no $action button in this state");
+        }
+
         $extra = [];
         switch ($action) {
+            case 'delete':
+                $photo->deleteFile();
+                break;
             case 'original':
                 $extra = ['original' => ['title' => $photo->title, 'tags' => $photo->tags, 'description' => $photo->description]];
                 break;
@@ -63,7 +77,7 @@ class PhotoActionTool extends BigCatsTool
                 break;
             case 'title':
             case 'tags':
-                $photo->{"publish_$action"} = $v['value'] ?? null;
+                $photo->{"publish_$action"} = $v['value'];
                 $photo->save();
                 break;
             case 'find_replace':
@@ -105,7 +119,7 @@ class PhotoActionTool extends BigCatsTool
         return [
             'id' => $schema->integer()->min(1)->required()->description('Photo id.'),
             'action' => $schema->string()->enum(self::ACTIONS)->required(),
-            'value' => $schema->string()->max(255)->description('title / tags: the new value; find_replace: the replacement.'),
+            'value' => $schema->string()->max(255)->description('title / tags: the new value (clear_title empties the title); find_replace: the replacement.'),
             'search' => $schema->string()->max(100)->description('find_replace: literal text to find.'),
         ];
     }
