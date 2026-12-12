@@ -78,11 +78,11 @@ class PhotoFilterController extends Controller
         $v = $request->validate([
             'run' => ['required', 'string', 'max:64', 'regex:/^[\w.-]+$/'],
             'apply' => 'boolean',
-            'decisions' => 'array|max:300',
+            'decisions' => 'array|max:50',
             'decisions.*.to' => 'required|integer|in:' . FlickrPhotoStatus::REJECTED_MANUALLY->value . ',' . FlickrPhotoStatus::REMOVED_BY_AUTHOR->value,
             'decisions.*.step' => ['required', 'string', 'max:32', 'regex:/^[a-z-]+$/'],
             'decisions.*.reason' => 'required|string|max:200',
-            'titles' => 'array|max:300',
+            'titles' => 'array|max:100',
             'titles.*' => 'array',
             'titles.*.title' => 'nullable|string|min:1|max:255',
             'titles.*.tags' => ['nullable', 'string', 'max:255', 'regex:/^#[\p{L}\p{N}_]+(?: #[\p{L}\p{N}_]+)*$/u'],
@@ -122,7 +122,7 @@ class PhotoFilterController extends Controller
     {
         $v = $request->validate([
             'run' => ['required', 'string', 'max:64', 'regex:/^[\w.-]+$/'],
-            'ids' => 'required|array|min:1|max:100',
+            'ids' => 'required|array|min:1|max:10',
             'ids.*' => 'integer|min:1',
             'apply' => 'boolean',
         ]);

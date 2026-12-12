@@ -76,8 +76,8 @@ Invoking the skill is the user's approval for the endpoint calls in steps 0–5 
   review messages may stay in the chat.
 - A cut-off `apply` (timeout, network) is safe to post again as it is: every change is recorded in the run file
   before it is made, and photos already changed are skipped.
-- **Undo** only when the user asks: `POST undo` with `{"run": "<run>", "ids": [<ids>]}` is a dry run; add
-  `"apply": true` to do it. A declined photo still at the status the run gave it goes back to review like the
+- **Undo** only when the user asks: `POST undo` with `{"run": "<run>", "ids": [<up to 10 ids>]}` is a dry run;
+  add `"apply": true` to do it. A photo changed again after the run's decline (e.g. by the user) is left alone. A declined photo still at the status the run gave it goes back to review like the
   ✅Review button (reprocessed, new review message); a title or tags fix is set back while the photo is in review
   and still has the run's value. The run file `~/api/storage/app/photo-filter/<run>.json` on bigcats keeps every
   change and every undo.

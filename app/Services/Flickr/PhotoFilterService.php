@@ -5,6 +5,7 @@ namespace App\Services\Flickr;
 use App\Enums\FlickrPhotoStatus;
 use App\Http\Controllers\FlickrPhotoController;
 use App\Models\FlickrPhoto;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use JeroenG\Flickr\FlickrLaravelFacade;
 use RuntimeException;
@@ -67,7 +68,7 @@ class PhotoFilterService
                 'tags' => $p->tags ?? [],
                 'publish_tags' => $p->publish_tags,
                 'description' => $text($p->description, 300),
-                'classification' => collect($p->classification ?? [])->take(3)
+                'classification' => collect($p->classification ?? [])->filter(fn ($c) => is_array($c) && isset($c['label'], $c['score']))->take(3)
                     ->map(fn ($c) => $c['label'] . ' ' . (int) round($c['score'] * 100))->values()->all(),
                 'page' => $p->url,
                 'file_url' => $p->getFileUrl(),
@@ -202,32 +203,37 @@ class PhotoFilterService
                 continue;
             }
 
-            $this->record($file, $run, fn (array &$data) => $data['decisions'][$id] = [
-                'to' => $to, 'step' => $decision['step'], 'reason' => $decision['reason'], 'message_id' => $model->message_id,
-            ]);
-            try {
-                if ($to === FlickrPhotoStatus::REMOVED_BY_AUTHOR->value) {
-                    $model->status = FlickrPhotoStatus::REMOVED_BY_AUTHOR;
-                    $model->save();
-                    $this->controller->delete($model);
-                } else {
-                    $this->controller->decline($model);
-                }
-            } catch (Throwable $e) {
-                $lines[] = "#$id error: {$e->getMessage()}";
-            }
-            $model->refresh();
-            if ($model->status === FlickrPhotoStatus::PENDING_REVIEW) {
+            $this->record($file, $run, function (array &$data) use ($id, $to, $decision, $model) {
+                $data['decisions'][$id] = [
+                    'to' => $to, 'step' => $decision['step'], 'reason' => $decision['reason'],
+                    'message_id' => $model->message_id, 'at' => now()->toDateTimeString(),
+                ];
+                $data['kept'] = array_values(array_diff($data['kept'], [(int) $id]));
+            });
+            // Claimed with a conditional update, so an approval made in the bot meanwhile is never overwritten; then
+            // the same file and message cleanup as decline().
+            $claimed = FlickrPhoto::where('id', $model->id)->where('status', FlickrPhotoStatus::PENDING_REVIEW)
+                ->update(['status' => $to, 'updated_at' => now()]);
+            if (!$claimed) {
                 $this->record($file, $run, function (array &$data) use ($id) {
                     unset($data['decisions'][$id]);
                 });
-                $lines[] = "#$id unchanged, removed from the run file";
+                $lines[] = "#$id skipped (status changed meanwhile), removed from the run file";
                 continue;
             }
-            $lines[] = "#$id -> status {$model->status->value}";
+            try {
+                $this->controller->delete($model->refresh());
+            } catch (Throwable $e) {
+                $lines[] = "#$id cleanup error: {$e->getMessage()}";
+            }
+            $lines[] = "#$id -> status $to";
         }
 
         foreach ($payload['titles'] ?? [] as $id => $change) {
+            if (isset($payload['decisions'][$id])) {
+                $lines[] = "#$id title skipped (declined in this payload)";
+                continue;
+            }
             $model = FlickrPhoto::find((int) $id);
             if (!$model || $model->status !== FlickrPhotoStatus::PENDING_REVIEW) {
                 $lines[] = "#$id title skipped (status " . ($model?->status?->value ?? 'missing') . ')';
@@ -255,13 +261,22 @@ class PhotoFilterService
         if (isset($payload['kept'])) {
             $requested = array_values(array_unique(array_map('intval', $payload['kept'])));
             $existing = FlickrPhoto::whereIn('id', $requested ?: [0])->pluck('id')->all();
-            $data = $this->load($file, $run);
-            $decided = $data['decisions'] + ($apply ? [] : ($payload['decisions'] ?? []));
-            $kept = array_values(array_diff(array_unique(array_merge($data['kept'], $existing)), array_keys($decided)));
+            $merge = function (array $data) use ($existing, $apply, $payload): array {
+                $decided = $data['decisions'] + ($apply ? [] : ($payload['decisions'] ?? []));
+
+                return array_values(array_diff(array_unique(array_merge($data['kept'], $existing)), array_keys($decided)));
+            };
+            $kept = [];
+            if ($apply) {
+                $this->record($file, $run, function (array &$data) use ($merge, &$kept) {
+                    $data['kept'] = $kept = $merge($data);
+                });
+            } else {
+                $kept = $merge($this->load($file, $run));
+            }
             $missing = array_values(array_diff($requested, $kept));
             if ($apply) {
-                $this->record($file, $run, fn (array &$data) => $data['kept'] = $kept);
-                $lines[] = 'run file: ' . count($data['decisions']) . ' decisions, ' . count($kept) . ' kept';
+                $lines[] = 'run file: ' . count($kept) . ' kept';
             } else {
                 $lines[] = 'would keep: ' . (count($requested) - count($missing));
             }
@@ -304,8 +319,11 @@ class PhotoFilterService
             }
 
             if ($decision) {
+                $changedSince = isset($decision['at']) && $model->updated_at?->gt(Carbon::parse($decision['at'])->addMinutes(2));
                 if ($model->status->value !== $decision['to']) {
                     $lines[] = "#$id decline not undone (status is now {$model->status->value})";
+                } elseif ($changedSince) {
+                    $lines[] = "#$id decline not undone (photo changed since, at {$model->updated_at})";
                 } elseif (!$apply) {
                     $lines[] = "#$id would go back to review";
                 } else {
@@ -314,6 +332,8 @@ class PhotoFilterService
                         unset($data['decisions'][$id]);
                     });
                     try {
+                        // The declined photo's review message is gone; without this processPhotos() sends no new one.
+                        $model->message_id = null;
                         $this->controller->review($model);
                     } catch (Throwable $e) {
                         $lines[] = "#$id error: {$e->getMessage()}";
@@ -382,6 +402,11 @@ class PhotoFilterService
             if ($p->status->value === ($decisions[$p->id]['to'] ?? null)) {
                 continue;
             }
+            $at = $decisions[$p->id]['at'] ?? null;
+            if ($p->status === FlickrPhotoStatus::PENDING_REVIEW && $at && $p->updated_at?->lte(Carbon::parse($at))) {
+                $groups['recorded but not applied (run cut off)'][] = "#{$p->id} ({$decisions[$p->id]['step']}) | " . $title($p);
+                continue;
+            }
             $group = in_array($p->status, [FlickrPhotoStatus::PENDING_REVIEW, FlickrPhotoStatus::APPROVED, FlickrPhotoStatus::PUBLISHED], true)
                 ? 'declined by the skill, reversed by user'
                 : 'declined by the skill, then changed by the pipeline';
@@ -432,11 +457,23 @@ class PhotoFilterService
 
     private function record(string $file, string $run, callable $change): void
     {
-        $data = $this->load($file, $run);
-        $change($data);
         is_dir(dirname($file)) || mkdir(dirname($file), 0775, true);
-        if (file_put_contents("$file.tmp", json_encode($data, JSON_UNESCAPED_UNICODE)) === false || !rename("$file.tmp", $file)) {
-            throw new RuntimeException("cannot write run file $run");
+        $lock = fopen("$file.lock", 'c');
+        if ($lock === false || !flock($lock, LOCK_EX)) {
+            throw new RuntimeException("cannot lock run file $run");
+        }
+        try {
+            $data = $this->load($file, $run);
+            $change($data);
+            $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
+            $tmp = "$file." . bin2hex(random_bytes(4)) . '.tmp';
+            if (file_put_contents($tmp, $json) !== strlen($json) || !rename($tmp, $file)) {
+                @unlink($tmp);
+                throw new RuntimeException("cannot write run file $run");
+            }
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
         }
     }
 }

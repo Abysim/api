@@ -5,7 +5,7 @@
 set -uo pipefail
 base=${PHOTO_FILTER_API_URL:-https://api.abysim.com/flickr-photo/filter}
 token=${PHOTO_FILTER_API_TOKEN:-}
-[ -n "$token" ] || [ ! -f .env ] || token=$(sed -n 's/^PHOTO_FILTER_API_TOKEN=//p' .env | tr -d "\"' \r")
+[ -n "$token" ] || [ ! -f .env ] || token=$(sed -n 's/^PHOTO_FILTER_API_TOKEN=//p' .env | head -n1 | tr -d "\"' \r")
 [ -n "$token" ] || { echo "pf: no PHOTO_FILTER_API_TOKEN" >&2; exit 2; }
 method=${1:-}
 path=${2:-}
@@ -15,7 +15,7 @@ headers=$(mktemp) || exit 1
 trap 'rm -f "$headers"' EXIT
 chmod 600 "$headers"
 printf 'Authorization: Bearer %s\nAccept: application/json\n' "$token" > "$headers"
-args=(-sS --max-time 180 -w '\n%{http_code}' -H "@$headers")
+args=(-sS --max-time 300 -w '\n%{http_code}' -H "@$headers")
 [ "$method" = POST ] && args+=(-X POST -H 'Content-Type: application/json' --data-binary @-)
 resp=$(curl "${args[@]}" "$base/$path") || exit 1
 code=${resp##*$'\n'}
