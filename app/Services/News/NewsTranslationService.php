@@ -2,7 +2,9 @@
 
 namespace App\Services\News;
 
+use App\Enums\NewsStatus;
 use App\Models\News;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 
@@ -17,6 +19,38 @@ class NewsTranslationService
     public const PUBLISH_CONTENT_MAX_BYTES = 65535;
 
     public const BACKUP_DAYS = 30;
+
+    /**
+     * Cleaned news in review that still need translation or translation QA: not Ukrainian, not yet translated and
+     * through the deepest analysis (the bot's ✅Approve condition, which a translation-QA save also sets), not on the
+     * bot's auto translation and with no queued job. Oldest first.
+     */
+    public function queue(int $limit): array
+    {
+        $jobs = DB::table('jobs')->pluck('payload');
+        $items = News::select(['id', 'created_at', 'platform', 'language', 'title', 'publish_title', 'is_translated'])
+            ->where('status', NewsStatus::PENDING_REVIEW->value)
+            ->where('is_content_cleaned', true)
+            ->where('is_auto', false)
+            ->where('language', '!=', 'uk')
+            ->where(fn ($q) => $q->where('is_translated', false)->orWhere('is_deepest', false))
+            ->orderBy('id')
+            ->get()
+            ->reject(fn (News $m) => $jobs->contains(fn ($payload) => str_contains($payload, "i:{$m->id};")))
+            ->values();
+
+        return [
+            'waiting' => $items->count(),
+            'items' => $items->take($limit)->map(fn (News $m) => [
+                'id' => $m->id,
+                'title' => $m->publish_title ?: $m->title,
+                'language' => $m->language,
+                'platform' => $m->platform,
+                'is_translated' => (bool) $m->is_translated,
+                'created_at' => (string) $m->created_at,
+            ])->all(),
+        ];
+    }
 
     /**
      * The fields the workflow needs: language/is_translated (translate or not), platform (science vs publicistic),

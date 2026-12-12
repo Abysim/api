@@ -9,6 +9,7 @@ use App\Mcp\Tools\NewsFollowupTool;
 use App\Mcp\Tools\NewsItemTool;
 use App\Mcp\Tools\NewsQueueTool;
 use App\Mcp\Tools\NewsTranslationGetTool;
+use App\Mcp\Tools\NewsTranslationQueueTool;
 use App\Mcp\Tools\NewsTranslationSaveTool;
 use App\Mcp\Tools\NewsUndoTool;
 use App\Mcp\Tools\PhotoApplyTool;
@@ -141,6 +142,16 @@ class McpToolsTest extends TestCase
         BigCatsServer::tool(NewsApplyTool::class, ['run' => 'r1', 'decisions' => array_fill_keys(range(1, 21), ['to' => 4, 'step' => 'ad', 'reason' => 'x'])])->assertHasErrors();
         BigCatsServer::tool(NewsFollowupTool::class)->assertSee('run r1');
         BigCatsServer::tool(NewsItemTool::class, ['id' => 8])->assertSee('"title":"Рись"');
+    }
+
+    public function test_news_translation_queue(): void
+    {
+        $this->news->shouldReceive('queue')->once()->with(50)->andReturn(['waiting' => 1, 'items' => [['id' => 5, 'title' => 'Лев']]]);
+        $this->news->shouldReceive('queue')->once()->with(3)->andReturn(['waiting' => 0, 'items' => []]);
+
+        BigCatsServer::tool(NewsTranslationQueueTool::class, [])->assertHasNoErrors()->assertSee('"title":"Лев"');
+        BigCatsServer::tool(NewsTranslationQueueTool::class, ['limit' => 3])->assertSee('"waiting":0');
+        BigCatsServer::tool(NewsTranslationQueueTool::class, ['limit' => 101])->assertHasErrors();
     }
 
     public function test_news_get_and_save(): void
