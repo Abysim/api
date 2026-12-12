@@ -26,7 +26,7 @@ Pet project that supports other projects. Laravel 10 API application.
 - **Modified files** edited by Claude (not via IDE save) also may not auto-sync — verify with `md5sum` comparison between local and remote
 - **No local or staging environment** — bigcats is the only runtime environment
 - **After deploying code changes** to bigcats, queue workers pick up new code within ~1 minute. `QueueWorkDynamic` workers are one-shot (process one job then exit) with `--max-time=55`, and the scheduler seeds a new worker every minute. No manual restart needed. `queue:restart` is unnecessary for code deploys.
-- **Verifying deployed code is running**: After `scp`, new workers (spawned every ~1 min) use updated code immediately. A worker mid-job on `AnalyzeNewsJob` won't pick up changes until it finishes and a new worker starts. Verify with `grep 'expected_new_log_message' storage/logs/laravel.log`.
+- **Verifying deployed code is running**: After `scp`, new workers (spawned every ~1 min) use updated code immediately. A worker mid-job on `AnalyzeNewsJob` won't pick up changes until it finishes and a new worker starts. Verify with `grep 'expected_new_log_message' storage/logs/laravel-$(date -u +%F).log`.
 - **After changing `.env` or config**, run `ssh bigcats "cd ~/api && php artisan config:cache"` — workers will load the new cached config on their next natural restart (~1 min)
 - **NEVER run `queue:retry all` as a "deployment step"** — it does NOT restart workers. It re-queues failed jobs and can flood the queue. Deploying code requires NO queue commands.
 
@@ -61,19 +61,19 @@ Pet project that supports other projects. Laravel 10 API application.
 - `phpunit.xml` sets `TELEGRAM_API_TOKEN=""` to prevent TelegramServiceProvider from connecting to DB during tests
 
 ## AI Client Patterns
-- **OpenAI GPT models** (`gpt-5-nano`, `gpt-5-mini`, `gpt-5.5`, `o3`, `o4-mini`): Use `OpenAI::chat()->create($params)` facade. Import: `use OpenAI\Laravel\Facades\OpenAI;`. Config: `config/openai.php` → `OPENAI_API_KEY`
+- **OpenAI GPT models** (`gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5-mini`, `gpt-6-astra`, `o3`, `o4-mini`): Use `OpenAI::chat()->create($params)` facade. Import: `use OpenAI\Laravel\Facades\OpenAI;`. Config: `config/openai.php` → `OPENAI_API_KEY`
 - **Via OpenRouter** (alternating with OpenAI): `AI::client('openrouter')->chat()->create($params)` with `openai/` model prefix. Config: `services.openrouter.*` → `OPENROUTER_API_KEY`
 - **Via Nebius** (non-OpenAI models only, e.g. `Qwen/Qwen3-30B-A3B-Instruct-2507`): `AI::client('nebius')->chat()->create($params)`. Config: `services.nebius.*` → `NEBIUS_API_KEY`
 - **Via Gemini** (translation/analysis): Raw `Http::asJson()->withToken(config('services.gemini.api_key'))->post('https://' . config('services.gemini.api_endpoint') . '/chat/completions', $params)`. Model: `gemini-3.1-pro-preview`. Config: `services.gemini.*` → `GEMINI_API_KEY`
-- **Via Anthropic direct** (deep analysis batches): Raw HTTP to Messages Batches API with `x-api-key` header. Model: `claude-opus-4-8`. Config: `services.anthropic.*` → `ANTHROPIC_API_KEY`
+- **Via Anthropic direct** (deep analysis batches): Raw HTTP to Messages Batches API with `x-api-key` header. Model: `claude-opus-5-5` (adaptive thinking, effort `max`). Config: `services.anthropic.*` → `ANTHROPIC_API_KEY`
 - **`AI::client($name)`** (in `app/AI.php`): Factory that creates OpenAI SDK clients using `config("services.$name.api_key")` and `config("services.$name.api_endpoint")`. Used for openrouter, nebius, anthropic.
 - **NEVER** use raw HTTP for OpenAI GPT models — always use the `OpenAI` facade. NEVER use Nebius credentials for GPT models.
-- **GPT-5 family does NOT support `temperature`** — `gpt-5`, `gpt-5-mini`, `gpt-5-nano` all reject any temperature value other than the default (1), both via OpenAI directly and via OpenRouter. Use `reasoning_effort` instead for output control. Only non-GPT-5 models (Qwen, Gemini) accept custom temperature.
-- **`reasoning_effort` levels**: `gpt-5-mini` and `gpt-5-nano` support only up to `high`. `xhigh` is only available on larger models (`gpt-5.5`, `o3`). Using unsupported levels causes API errors.
+- **GPT-5 family does NOT support `temperature`** — `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5.6-terra`, `gpt-5.6-luna` all reject any temperature value other than the default (1), both via OpenAI directly and via OpenRouter. Use `reasoning_effort` instead for output control. Only non-GPT-5 models (Qwen, Gemini) accept custom temperature.
+- **`reasoning_effort` levels**: `gpt-5-mini` and `gpt-5-nano` support only up to `high`. `gpt-5.6-terra` and `gpt-5.6-luna` take `none` to `max` (default `medium`). `xhigh` is only available on larger models (`gpt-5.5`, `o3`, `gpt-6-astra`; Astra also takes `max` but not `none`/`minimal`). Using unsupported levels causes API errors.
 
 ## AI Cost Management
-- **OpenAI free token program**: Data-sharing program gives 1M tokens/day for larger models (`gpt-5.5`, `o3`, etc.) and 10M tokens/day for smaller models (`gpt-5-mini`, `gpt-5-nano`, `o4-mini`, etc.). Check eligible models at OpenAI dashboard before switching to a new model
-- **Daily token tracking**: `AiUsage` model tracks daily OpenAI token consumption. `AnalyzeNewsJob` checks `AiUsage.total_tokens` against the 1M daily limit before using large OpenAI models (`o3`). When limit is reached, `$isOA` is set to `false` and the job falls back to **Gemini** (`gemini-3.1-pro-preview`) instead — this is the cost-control mechanism to stay within the free tier
+- **OpenAI free token program**: Data-sharing program gives 1M tokens/day for larger models (`gpt-6-astra`, `gpt-5.5`, `o3`, etc.; also `gpt-6-luna` despite the name) and 10M tokens/day for smaller models (`gpt-5-mini`, `gpt-5-nano`, `gpt-5.6-terra`, `gpt-5.6-luna`, `o4-mini`, etc.). Each limit is shared by its group, a request that would cross it is billed in full, and calls through OpenRouter count too (OpenRouter uses our OpenAI key). Check eligible models at OpenAI dashboard before switching to a new model
+- **Daily token tracking**: `AiUsage` model tracks daily OpenAI token consumption. `AnalyzeNewsJob` checks `AiUsage.total_tokens` against the 1M daily limit before using large OpenAI models (`gpt-6-astra`); only the analyzer and the deep image captions (`FileHelper::generateImageCaption(..., true)`) add to that counter. When limit is reached, `$isOA` is set to `false` and the job falls back to **Gemini** (`gemini-3.1-pro-preview`) instead — this is the cost-control mechanism to stay within the free tier
 - **Gemini free tier**: Only Flash models (`gemini-3-flash-preview`, `gemini-3.1-flash-lite-preview`) have free tier. Pro models (`gemini-3.1-pro-preview`) require paid billing — used as fallback when OpenAI free quota is exhausted because it's still cheaper than paid OpenAI
 
 ## Gotchas
@@ -119,7 +119,7 @@ Pet project that supports other projects. Laravel 10 API application.
 - **GDELT API** has aggressive rate limits (HTTP 429 or plain-text "limit requests" on 200). When testing, minimize live calls, add delays between requests, and if you get 0 results — check logs for 429 before concluding the code is broken. Suggest waiting 60s and retrying rather than assuming the query is wrong.
 - **GDELT rate-limit strategy**: Never run more than 2-3 GDELT queries in a single test session. If you need to test query syntax, test with Google News first (more tolerant), then confirm with one GDELT call. If GDELT returns 0 results after previous calls in the same session, assume rate limiting — do NOT retry repeatedly.
 - **Google News RSS** does NOT support wildcards (`*`) in positive search terms inside `(... OR ...)` groups — the query silently returns 0 or stale results. Exclusion wildcards (`-horoscop*`) are harmless but don't actually do prefix matching; the PHP-side title filter handles real wildcard exclusion.
-- When debugging news search issues, **always check `storage/logs/laravel.log`** for rate-limit warnings and raw article counts before drawing conclusions about code correctness.
+- When debugging news search issues, **always check `storage/logs/laravel-*.log`** for rate-limit warnings and raw article counts before drawing conclusions about code correctness.
 
 ## Content Fetching Fallback Chain
 - **4-step chain** in `FreeNewsService::extractContent()`: Raw HTTP (4s) → Jina Reader (10s) → Scrape.do (15s) → ScraperAPI (30s, paid)
@@ -139,10 +139,10 @@ Pet project that supports other projects. Laravel 10 API application.
 
 ## News Processing Pipeline (Jobs)
 - **Pipeline order**: `CleanNewsContentJob` → `TranslateNewsJob` → `AnalyzeNewsJob` ↔ `ApplyNewsAnalysisJob` (cycle)
-- **`CleanNewsContentJob`**: Content cleanup via `gpt-5-mini` (OpenAI facade). Prompt loaded from `resources/prompts/cleaner.md`. Two modes: `'auto'` (pipeline cleaning for FreeNews, chains to TranslateNewsJob) and `'manual'` (Telegram button, handles retranslation). No inner retry loop, `$tries=2`. On exhausted retries, marks cleaned with original content and proceeds
+- **`CleanNewsContentJob`**: Content cleanup via `gpt-5.6-terra`, `reasoning_effort: medium` (OpenAI facade). Prompt loaded from `resources/prompts/cleaner.md`. Model and prompt changed together on 2026-10-04: the old prompt on terra cut article text in tests, so never change one without re-testing the other. Two modes: `'auto'` (pipeline cleaning for FreeNews, chains to TranslateNewsJob) and `'manual'` (Telegram button, handles retranslation). No inner retry loop, `$tries=2`, `$timeout=120`. An empty reply throws so the queue retries; a reply of 100 chars or less keeps the original. On exhausted retries, marks cleaned with original content and proceeds
 - **`TranslateNewsJob`**: Translates via Gemini (`gemini-3.1-pro-preview`). 4-iteration inner retry loop, `$tries=2`, `$timeout=3600`. On success dispatches `AnalyzeNewsJob` if `is_auto`
 - **`AnalyzeNewsJob`**: Quality analysis. 4-iteration inner retry loop with model alternation. `$tries=2`, `$timeout=7200`
-- **`ApplyNewsAnalysisJob`**: Applies analysis edits to the article. 4-iteration inner loop alternating `gpt-5-mini` (OpenAI) / `openai/gpt-5-mini` (OpenRouter), both with `reasoning_effort: high`. `$tries=2`, `$timeout=360`
+- **`ApplyNewsAnalysisJob`**: Applies analysis edits to the article. 4-iteration inner loop: `gpt-5.6-terra` (OpenAI) for `$i<=1`, `openai/gpt-5.6-terra` (OpenRouter) for `$i>1`, both with `reasoning_effort: high`; the sentence-count verifier and the flip-flop variant selector use `gpt-5.6-terra` too. `$tries=2`, `$timeout=360`
 
 ### Analyze ↔ Apply auto-cycle (when `is_auto=true`)
 1. `AnalyzeNewsJob` produces analysis. If "Так" (Yes) → dispatches `ApplyNewsAnalysisJob`
@@ -152,12 +152,12 @@ Pet project that supports other projects. Laravel 10 API application.
 5. **Escalation to deep**: two paths trigger `is_deep=true` + `analysis_count=0` + re-dispatch:
    - `AnalyzeNewsJob`: analysis says "Ні" (No) → escalates to deep immediately
    - `ApplyNewsAnalysisJob`: cycle limit exceeded → escalates to deep
-6. **Deep cycle** runs the same loop but with Claude Opus instead of GPT-5.4/Gemini. If deep also hits "Ні" → sets `is_deepest=true`, `is_auto=false`, notifies admin
+6. **Deep cycle** runs the same loop but with Claude Opus 5.5 instead of GPT-6 Astra/Gemini. If deep also hits "Ні" → sets `is_deepest=true`, `is_auto=false`, notifies admin
 7. If deep cycle limit also exceeded → sets `is_auto=false`, notifies admin ("Deepest analysis limit reached")
 
 ### Oscillation detection (content_hashes + previous_analysis)
 - **`content_hashes`** (JSON): Per-sentence hashing via `SentenceHasher`. Structure: `{cycles: [{hashes: [sentence1_md5, sentence2_md5, ...]}, ...]}`. Each cycle entry = one Apply iteration's snapshot of all sentence hashes. Title is hashed with `title:` prefix to distinguish from content sentences
-- **Flip-flop detection** (`SentenceHasher::detectFlipFlops`): Level 1 (full reversion) compares sorted hash set against older cycles; Level 2 (partial) checks if any new sentence hash appeared in an older cycle. Needs **2+ prior cycles** minimum for set comparison. When flip-flop detected: AI selects best variant per oscillating sentence via `gpt-5-mini`, saves resolved content, then **hands back to analyzer** (never escalates directly). The analyzer gets the final say on escalation via the existing "Ні" two-strike logic.
+- **Flip-flop detection** (`SentenceHasher::detectFlipFlops`): Level 1 (full reversion) compares sorted hash set against older cycles; Level 2 (partial) checks if any new sentence hash appeared in an older cycle. Needs **2+ prior cycles** minimum for set comparison. When flip-flop detected: AI selects best variant per oscillating sentence via `gpt-5.6-terra`, saves resolved content, then **hands back to analyzer** (never escalates directly). The analyzer gets the final say on escalation via the existing "Ні" two-strike logic.
 - **`SentenceHasher`** (`app/Helpers/SentenceHasher.php`): Pure helper — `splitSentences()`, `hashSentences()`, `detectFlipFlops()`, `hash()`, `stripTitlePrefix()`, `isOldFormat()`, `buildVariantSelectionPrompt()`. Ukrainian abbreviation protection via `ABBREV_PATTERN` constant.
 - **`previous_analysis`** (TEXT): Previous round's corrections injected into analyzer's user message so it can choose the better variant instead of flip-flopping
 - Both fields reset on tier escalation (each tier starts fresh)
@@ -166,10 +166,11 @@ Pet project that supports other projects. Laravel 10 API application.
 
 ### AnalyzeNewsJob model routing
 - `$isOA` = `platform == 'article'` OR `config('app.is_news_by_openai')`
-- `is_deep` + `$i<=1`: `claude-opus-4-8` via Anthropic Batches API (polls for result with 30s sleep loop)
-- `is_deep` + `$i>1`: `anthropic/claude-opus-4-8` via OpenRouter
-- `!is_deep` + `$isOA` + `$i<=1`: `gpt-5.5` via OpenAI facade
-- `!is_deep` + `$isOA` + `$i>1`: `openai/gpt-5.5` via OpenRouter
+- `is_deep` + `$i<=1`: `claude-opus-5-5` via Anthropic Batches API (polls for result with 30s sleep loop)
+- `is_deep` + `$i>1`: `anthropic/claude-opus-5.5` via OpenRouter, `reasoning.effort: max`
+- `!is_deep` + `$isOA` + `$i<=1`: `gpt-6-astra` via OpenAI facade
+- `!is_deep` + `$isOA` + `$i>1`: `openai/gpt-6-astra` via OpenRouter
+- Anthropic replies are read by block type (`anthropicText()`), not by position: Opus 5.5 can start with several thinking blocks, and a refusal comes back as `stop_reason: "refusal"` with empty `content`
 - `!is_deep` + `!$isOA` (all `$i`): `gemini-3.1-pro-preview` via direct Gemini HTTP
 
 ### Job inner retry pattern
@@ -227,9 +228,9 @@ Future changes to the queue worker pool, `ProcessTelegramChannelPost`, or `PostT
 - **Backfill command**: `php artisan flickr-photo:hash-backfill --detect [--dry-run] [--reject] [--threshold=N]`
 
 ## Logs
-- **Laravel log**: `~/api/storage/logs/laravel.log` on bigcats
+- **Laravel log**: daily files `~/api/storage/logs/laravel-YYYY-MM-DD.log` on bigcats (UTC dates), kept `LOG_DAILY_DAYS=30` days in `.env`; older files are deleted automatically. Switched from the single `laravel.log` on 2026-10-03 17:17 UTC; the old `laravel.log` is no longer written. On the same day its 2026-09-03…2026-10-02 entries were split into daily files and everything older was deleted, so it holds only the 2026-10-03 entries from before the switch and can be deleted after about 2026-11-02. `laravel.log.zip` (105 MB) is an archive from July 2025.
 - **PHP error log**: `~/api/error_log` on bigcats
-- View recent logs: `ssh bigcats "tail -100 ~/api/storage/logs/laravel.log"`
+- View recent logs: `ssh bigcats 'tail -100 ~/api/storage/logs/laravel-$(date -u +%F).log'`
 - **Monitoring analysis pipeline**: filter out verbose JSON with `grep -v 'result:' | grep -v 'Updating'` — result lines contain full AI response payloads (100KB+)
 - **Log timestamps are UTC**, but bigcats system clock is CET (UTC+1) — a log entry at `02:30` corresponds to server time `03:30`
-- **Keep log entries single-line** — use `json_encode($data, JSON_UNESCAPED_UNICODE)` without `JSON_PRETTY_PRINT` in `Log::info()` calls, so entries remain greppable via `grep 'article_id' laravel.log`
+- **Keep log entries single-line** — use `json_encode($data, JSON_UNESCAPED_UNICODE)` without `JSON_PRETTY_PRINT` in `Log::info()` calls, so entries remain greppable via `grep 'article_id' laravel-*.log`
