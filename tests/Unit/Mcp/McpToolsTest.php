@@ -3,14 +3,21 @@
 namespace Tests\Unit\Mcp;
 
 use App\Mcp\Servers\BigCatsServer;
+use App\Mcp\Tools\NewsApplyTool;
+use App\Mcp\Tools\NewsClearOldTool;
+use App\Mcp\Tools\NewsFollowupTool;
+use App\Mcp\Tools\NewsItemTool;
+use App\Mcp\Tools\NewsQueueTool;
 use App\Mcp\Tools\NewsTranslationGetTool;
 use App\Mcp\Tools\NewsTranslationSaveTool;
+use App\Mcp\Tools\NewsUndoTool;
 use App\Mcp\Tools\PhotoApplyTool;
 use App\Mcp\Tools\PhotoFollowupTool;
 use App\Mcp\Tools\PhotoGoneTool;
 use App\Mcp\Tools\PhotoQueueTool;
 use App\Mcp\Tools\PhotoUndoTool;
 use App\Services\Flickr\PhotoFilterService;
+use App\Services\News\NewsFilterService;
 use App\Services\News\NewsTranslationService;
 use Mockery;
 use Tests\TestCase;
@@ -85,6 +92,35 @@ class McpToolsTest extends TestCase
         BigCatsServer::tool(PhotoUndoTool::class, ['run' => 'r1', 'ids' => [5, 5]])->assertHasErrors(['no run file r1']);
         BigCatsServer::tool(PhotoFollowupTool::class)->assertHasErrors(['no run file yet']);
         BigCatsServer::tool(PhotoUndoTool::class, ['run' => 'r1', 'ids' => range(1, 11)])->assertHasErrors();
+    }
+
+    public function test_news_filter_tools_validate_and_default_to_dry_runs(): void
+    {
+        $filter = Mockery::mock(NewsFilterService::class);
+        $this->app->instance(NewsFilterService::class, $filter);
+        $filter->shouldReceive('dump')->once()->andReturn(['pending' => [], 'recent' => []]);
+        $filter->shouldReceive('sheet')->once()->with(['pending' => [], 'recent' => []], 40, 0)->andReturn("pending: 0\n");
+        $filter->shouldReceive('apply')->once()
+            ->with('r1', ['decisions' => [7 => ['to' => 9, 'step' => 'offtopic', 'reason' => 'pets']]], false)
+            ->andReturn(['applied' => false, 'lines' => ['#7 would go to 9: pets']]);
+        $filter->shouldReceive('clearOld')->once()->with(7, 'r1', false)->andReturn(['applied' => false, 'lines' => ['older than 7 days']]);
+        $filter->shouldReceive('undo')->once()->with('r1', [3], false)->andReturn(null);
+        $filter->shouldReceive('followup')->once()->with(null)->andReturn("run r1\n");
+        $filter->shouldReceive('item')->once()->with(8)->andReturn(['id' => 8, 'title' => 'Рись']);
+
+        BigCatsServer::tool(NewsQueueTool::class)->assertSee('pending: 0');
+        BigCatsServer::tool(NewsQueueTool::class, ['limit' => 101])->assertHasErrors();
+        BigCatsServer::tool(NewsApplyTool::class, ['run' => 'r1', 'decisions' => ['7' => ['to' => 9, 'step' => 'offtopic', 'reason' => ' pets ']]])
+            ->assertSee('would go to 9');
+        BigCatsServer::tool(NewsApplyTool::class, ['run' => 'r1', 'decisions' => ['7' => ['to' => 5, 'step' => 'x', 'reason' => 'x']]])->assertHasErrors();
+        BigCatsServer::tool(NewsApplyTool::class, ['run' => 'r1', 'decisions' => ['x' => ['to' => 4, 'step' => 'ad', 'reason' => 'x']]])
+            ->assertHasErrors(['decisions: "x" is not a news id']);
+        BigCatsServer::tool(NewsClearOldTool::class, ['run' => 'r1'])->assertSee('older than 7 days');
+        BigCatsServer::tool(NewsClearOldTool::class, [])->assertHasErrors();
+        BigCatsServer::tool(NewsUndoTool::class, ['run' => 'r1', 'ids' => [3, 3]])->assertHasErrors(['no run file r1']);
+        BigCatsServer::tool(NewsUndoTool::class, ['run' => 'r1', 'ids' => range(1, 51)])->assertHasErrors();
+        BigCatsServer::tool(NewsFollowupTool::class)->assertSee('run r1');
+        BigCatsServer::tool(NewsItemTool::class, ['id' => 8])->assertSee('"title":"Рись"');
     }
 
     public function test_news_get_and_save(): void

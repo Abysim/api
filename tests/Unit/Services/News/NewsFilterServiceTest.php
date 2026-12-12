@@ -1,0 +1,145 @@
+<?php
+
+namespace Tests\Unit\Services\News;
+
+use App\Enums\NewsStatus;
+use App\Http\Controllers\NewsController;
+use App\Models\News;
+use App\Services\News\NewsFilterService;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Schema;
+use Mockery;
+use Tests\TestCase;
+
+class NewsFilterServiceTest extends TestCase
+{
+    private string $storage;
+    private $controller;
+    private NewsFilterService $service;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
+        DB::purge('sqlite');
+        Schema::create('news', function (Blueprint $t) {
+            $t->id();
+            $t->integer('status')->default(3);
+            $t->timestamps();
+            $t->date('date')->nullable();
+            foreach (['platform', 'language', 'species', 'source', 'link', 'title', 'publish_title', 'content', 'publish_content'] as $c) {
+                $t->text($c)->nullable();
+            }
+            foreach (['is_translated', 'is_content_cleaned', 'is_auto'] as $c) {
+                $t->boolean($c)->default(false);
+            }
+            $t->integer('message_id')->nullable();
+        });
+        Schema::create('jobs', fn (Blueprint $t) => $t->longText('payload'));
+
+        $this->storage = sys_get_temp_dir() . '/news-filter-test-' . bin2hex(random_bytes(4));
+        $this->app->useStoragePath($this->storage);
+        $this->controller = Mockery::mock(NewsController::class);
+        $this->service = new NewsFilterService($this->controller);
+    }
+
+    protected function tearDown(): void
+    {
+        File::deleteDirectory($this->storage);
+        Mockery::close();
+        parent::tearDown();
+    }
+
+    private function news(int $id, array $attrs = []): void
+    {
+        DB::table('news')->insert($attrs + ['id' => $id, 'status' => 3, 'title' => "news $id", 'created_at' => now(), 'updated_at' => now()]);
+    }
+
+    private function setStatus(NewsStatus $status): \Closure
+    {
+        return function (News $model) use ($status) {
+            $model->status = $status;
+            $model->saveQuietly();
+        };
+    }
+
+    public function test_apply_declines_only_pending_unpicked_items_and_records_them(): void
+    {
+        $this->news(1);
+        $this->news(2, ['is_auto' => true]);
+        $this->news(3, ['status' => 5]);
+        $this->news(4);
+        DB::table('jobs')->insert(['payload' => 'x i:4; y']);
+        $this->news(5);
+        $this->controller->shouldReceive('offtopic')->once()->andReturnUsing($this->setStatus(NewsStatus::REJECTED_AS_OFF_TOPIC));
+        $this->controller->shouldReceive('decline')->never();
+        $decisions = array_fill_keys([1, 2, 3, 4], ['to' => 9, 'step' => 'offtopic', 'reason' => 'not a cat']);
+
+        $dry = $this->service->apply('r1', ['decisions' => $decisions, 'kept' => [5]], false);
+        $this->assertContains('#1 would go to 9: not a cat', $dry['lines']);
+        $this->assertFileDoesNotExist("{$this->storage}/app/news-filter/r1.json");
+
+        $done = $this->service->apply('r1', ['decisions' => $decisions, 'kept' => [5, 99]], true);
+        $this->assertSame([
+            '#1 -> status 9, review message deleted',
+            '#2 skipped (picked by the user: cleaned, translated or a job queued)',
+            '#3 skipped (status 5)',
+            '#4 skipped (picked by the user: cleaned, translated or a job queued)',
+            'run file: 1 decisions, 1 kept; not kept (missing or declined): 99',
+            'still pending: 3 (2,4,5)',
+        ], $done['lines']);
+        $file = json_decode(file_get_contents("{$this->storage}/app/news-filter/r1.json"), true);
+        $this->assertSame([1], array_keys($file['decisions']));
+        $this->assertSame([5], $file['kept']);
+    }
+
+    public function test_clear_old_skips_picked_items_and_undo_sets_both_kinds_back(): void
+    {
+        $this->news(1, ['created_at' => now()->subDays(10)]);
+        $this->news(2, ['created_at' => now()->subDays(10), 'is_translated' => true]);
+        $this->news(3);
+        $this->news(4);
+
+        $this->assertSame(['older than 7 days (created before ' . now()->subDays(7)->toDateTimeString() . '): 2, picked by the user and left: 1 (2)'],
+            $this->service->clearOld(7, 'r2', false)['lines']);
+        $this->assertSame(NewsStatus::PENDING_REVIEW, News::find(1)->status);
+
+        $this->service->clearOld(7, 'r2', true);
+        $this->assertSame(NewsStatus::REJECTED_MANUALLY, News::find(1)->status);
+        $this->assertSame(NewsStatus::PENDING_REVIEW, News::find(2)->status);
+
+        $this->controller->shouldReceive('decline')->once()->andReturnUsing($this->setStatus(NewsStatus::REJECTED_MANUALLY));
+        $this->service->apply('r2', ['decisions' => [4 => ['to' => 4, 'step' => 'ad', 'reason' => 'ad']]], true);
+        $this->controller->shouldReceive('restore')->once()->andReturnUsing(function (News $model) {
+            $this->setStatus(NewsStatus::PENDING_REVIEW)($model);
+
+            return true;
+        });
+
+        $this->assertSame(['#1 would go back to pending (cleared as old)', '#4 would go back to review', '#3 not in run r2'],
+            $this->service->undo('r2', [1, 4, 3], false)['lines']);
+        $this->assertSame(['#1 -> status 3', '#4 -> status 3'], $this->service->undo('r2', [1, 4], true)['lines']);
+        $this->assertSame(['#4 not in run r2'], $this->service->undo('r2', [4], true)['lines']);
+        $this->assertNull($this->service->undo('missing', [1], false));
+    }
+
+    public function test_followup_groups_a_runs_items(): void
+    {
+        $this->news(1, ['status' => 4]);
+        $this->news(2, ['status' => 5]);
+        $this->news(3, ['status' => 3]);
+        File::ensureDirectoryExists("{$this->storage}/app/news-filter");
+        file_put_contents("{$this->storage}/app/news-filter/2026-12-12-1000.json", json_encode([
+            'run' => '2026-12-12-1000', 'decisions' => ['3' => ['to' => 4, 'step' => 'ad', 'reason' => 'x']], 'kept' => [1, 2],
+        ]));
+
+        $text = $this->service->followup(null);
+
+        $this->assertStringContainsString("kept, user rejected: 1\n#1 status 4", $text);
+        $this->assertStringContainsString("kept, user approved or translating: 1\n#2 status 5", $text);
+        $this->assertStringContainsString("declined by the skill, reversed by user: 1\n#3 status 3 (ad)", $text);
+        $this->assertNull($this->service->followup('nope'));
+    }
+}

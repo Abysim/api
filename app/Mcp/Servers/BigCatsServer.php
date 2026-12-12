@@ -2,8 +2,14 @@
 
 namespace App\Mcp\Servers;
 
+use App\Mcp\Tools\NewsApplyTool;
+use App\Mcp\Tools\NewsClearOldTool;
+use App\Mcp\Tools\NewsFollowupTool;
+use App\Mcp\Tools\NewsItemTool;
+use App\Mcp\Tools\NewsQueueTool;
 use App\Mcp\Tools\NewsTranslationGetTool;
 use App\Mcp\Tools\NewsTranslationSaveTool;
+use App\Mcp\Tools\NewsUndoTool;
 use App\Mcp\Tools\PhotoApplyTool;
 use App\Mcp\Tools\PhotoFollowupTool;
 use App\Mcp\Tools\PhotoGoneTool;
@@ -27,8 +33,14 @@ class BigCatsServer extends Server
         run them dry first and check the lines. Only photos still in review (status 3) change. Nothing here approves
         or publishes a photo.
 
-        News: news_translation_get reads an article's translatable fields and its lock; news_translation_save writes
-        the corrected Ukrainian title and content, and fails with 409 if the article changed since the read.
+        News review: follow the news-filter skill (.claude/skills/news-filter, with its criteria.md). news_followup,
+        news_clear_old, news_queue (the review sheet, paged), news_item (one item in full), news_apply (decline 4 or
+        off-topic 9, keep list) and news_undo. news_clear_old, news_apply and news_undo are dry runs unless apply is
+        true. Nothing here approves, cleans, translates or publishes news.
+
+        Translations: news_translation_get reads an article's translatable fields and its lock;
+        news_translation_save writes the corrected Ukrainian title and content, and fails with 409 if the article
+        changed since the read.
     MARKDOWN;
 
     protected array $tools = [
@@ -37,6 +49,12 @@ class BigCatsServer extends Server
         PhotoApplyTool::class,
         PhotoUndoTool::class,
         PhotoFollowupTool::class,
+        NewsFollowupTool::class,
+        NewsClearOldTool::class,
+        NewsQueueTool::class,
+        NewsItemTool::class,
+        NewsApplyTool::class,
+        NewsUndoTool::class,
         NewsTranslationGetTool::class,
         NewsTranslationSaveTool::class,
     ];
