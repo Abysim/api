@@ -2,6 +2,13 @@
 
 namespace App\Mcp\Servers;
 
+use App\Mcp\Tools\AdminStatsTool;
+use App\Mcp\Tools\BlueskyPostTool;
+use App\Mcp\Tools\BotCommandTool;
+use App\Mcp\Tools\NewsEditTool;
+use App\Mcp\Tools\NewsReadTool;
+use App\Mcp\Tools\PhotoActionTool;
+use App\Mcp\Tools\PhotoListTool;
 use App\Mcp\Tools\NewsActionTool;
 use App\Mcp\Tools\NewsApplyTool;
 use App\Mcp\Tools\NewsCleanTool;
@@ -43,6 +50,11 @@ class BigCatsServer extends Server
         off-topic 9, keep list) and news_undo. news_clear_old, news_apply and news_undo are dry runs unless apply is
         true.
 
+        Everything the user does in the Telegram bot, the admin pages and the API is here; do it when the user tells
+        you to. news_action and photo_action press a review button or an admin action on one item; news_list,
+        photo_list and news_edit are the admin's lists and news form; bot_command runs the bot's commands;
+        admin_stats is the dashboard; bluesky_post is the /bluesky endpoint. These act right away.
+
         Review buttons: news_action presses one button of a news item's review message in the Telegram bot (approve,
         decline, clean, translate, analyze, deep, reset and the rest) or sets its title, tags or image, exactly as
         the user does there, right away. Use it when the user tells you to. news_clean does the Clean button for
@@ -71,6 +83,13 @@ class BigCatsServer extends Server
         NewsUndoTool::class,
         NewsCleanTool::class,
         NewsActionTool::class,
+        NewsReadTool::class,
+        NewsEditTool::class,
+        PhotoActionTool::class,
+        PhotoListTool::class,
+        BotCommandTool::class,
+        AdminStatsTool::class,
+        BlueskyPostTool::class,
         NewsTranslationQueueTool::class,
         NewsTranslationGetTool::class,
         NewsTranslationSaveTool::class,

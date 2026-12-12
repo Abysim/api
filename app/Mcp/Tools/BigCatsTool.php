@@ -39,6 +39,12 @@ abstract class BigCatsTool extends Tool
         }
     }
 
+    /** A Telegram note after an immediate write (a button press, an admin edit). */
+    protected function note(string $line): void
+    {
+        app(McpNotifier::class)->applied($this->name(), null, [$line]);
+    }
+
     /** Response::json() escapes non-ASCII, which triples Ukrainian text. */
     protected function json(mixed $data): Response
     {
