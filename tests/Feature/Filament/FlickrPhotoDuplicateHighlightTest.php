@@ -107,5 +107,18 @@ class FlickrPhotoDuplicateHighlightTest extends TestCase
         $this->assertStringContainsString('alt="Фото #222"', $html);
         $this->assertStringContainsString('Назва (укр.): Лев у траві', $html);
         $this->assertStringContainsString('Теги: #тигр', $html);
+
+        // Layout: Filament's cell wrapper is a flex row. The similar-photos line must sit in the
+        // same block as the title input (stacked under it), not as a flex sibling beside it.
+        $dom = new \DOMDocument();
+        libxml_use_internal_errors(true);
+        $dom->loadHTML('<?xml encoding="utf-8"?>' . $html);
+        libxml_clear_errors();
+        $line = (new \DOMXPath($dom))->query('//*[@data-flickr-duplicates]')->item(0);
+        $this->assertNotNull($line);
+        $stack = $line->parentNode;
+        $this->assertSame('w-full min-w-0', $stack->getAttribute('class'));
+        $this->assertStringContainsString('fi-ta-text-input', $stack->firstElementChild->getAttribute('class'));
+        $this->assertStringContainsString('flex', $stack->parentNode->getAttribute('class'), 'stack sits directly in the flex cell wrapper');
     }
 }

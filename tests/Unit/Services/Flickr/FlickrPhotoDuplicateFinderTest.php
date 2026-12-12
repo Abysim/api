@@ -43,12 +43,11 @@ class FlickrPhotoDuplicateFinderTest extends TestCase
     {
         $result = FlickrPhotoDuplicateFinder::groupMatches([
             $this->row(1, 10, FlickrPhotoStatus::PENDING_REVIEW, 4),
-            $this->row(1, 11, FlickrPhotoStatus::REJECTED_MANUALLY, 4),
             $this->row(1, 12, FlickrPhotoStatus::PUBLISHED, 4),
             $this->row(1, 13, FlickrPhotoStatus::APPROVED, 4),
-        ], 4);
+        ]);
 
-        $this->assertSame([12, 13, 10, 11], array_column($result[1]['matches'], 'id'));
+        $this->assertSame([12, 13, 10], array_column($result[1]['matches'], 'id'));
     }
 
     public function test_group_matches_caps_shown_matches_but_counts_all(): void
@@ -110,6 +109,9 @@ class FlickrPhotoDuplicateFinderTest extends TestCase
         $this->assertStringContainsString('BIT_COUNT(c.perceptual_hash ^ n.perceptual_hash) <= 10', $sql);
         $this->assertStringNotContainsString(' XOR ', strtoupper($sql));
         $this->assertStringContainsString('`c`.`id` in (5, 7)', $sql);
-        $this->assertStringContainsString('`n`.`status` in (6, 5, 3, 4)', $sql);
+        $this->assertStringContainsString('`n`.`status` in (6, 5, 3)', $sql);
+        // Deleted queued copies (no file) don't count; published ones do even without a file.
+        $this->assertStringContainsString('(`n`.`status` = 6 or `n`.`filename` is not null)', $sql);
+        $this->assertStringNotContainsString('in (6, 5, 3, 4)', $sql);
     }
 }

@@ -8,6 +8,9 @@
     $matchThumbHeight = 24;
 @endphp
 
+{{-- Filament's cell wrapper is a flex row, so stack everything in one block: the
+     similar-photos line goes under the input at full cell width, never beside it. --}}
+<div class="w-full min-w-0">
 @include('filament-tables::columns.text-input-column')
 
 @if (filled($readableLabel))
@@ -60,3 +63,4 @@
         </div>
     </div>
 @endif
+</div>
