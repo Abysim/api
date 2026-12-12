@@ -39,11 +39,12 @@ scratchpad.
    `node .claude/skills/news-filter/sheet.mjs <tmp>/news-filter-<run>.json > <tmp>/news-filter-<run>.txt`.
    Read the whole .txt with the Read tool, paging with offset/limit when it is long (Bash truncates long output).
    One item in full: `jq '.pending[] | select(.id==<id>)' <tmp>/news-filter-<run>.json`.
-3. **Classify** every item per criteria.md: off-topic (9), duplicate (4), no usable article (4), ad (4), keep,
+3. **Classify** every item per criteria.md: off-topic (9), duplicate (4), no usable article (4), ad (4), routine attack,
+   zoo, mountain lion or viral footage, AI-written site, accidental death in India (4, rules 5-10), keep,
    or doubtful. Items the sheet lists as picked by the user stay as they are and go in no list. The sheet's
    hints and pairs only point at candidates; confirm each one by reading.
 4. **Apply clear cases**: write `<tmp>/news-filter-<run>-payload.json` as
-   `{"decisions": {"<id>": {"to": 4|9, "step": "offtopic|duplicate|no-text|ad", "reason": "<80 chars>"}}, "kept": [<ids judged keep>]}`.
+   `{"decisions": {"<id>": {"to": 4|9, "step": "offtopic|duplicate|no-text|ad|attack|zoo|cougar|viral|ai-site|death", "reason": "<80 chars>"}}, "kept": [<ids judged keep>]}`.
    `remote apply.php --run=<run> --payload=$(base64 -w0 <payload file>)` is a dry run; check its output. Then run
    the same command with `--apply` added, with Bash timeout 600000 (about 2 s per row).
 5. **One message**, only if there is something to ask: the doubtful items (id, title, one line on why) and the
