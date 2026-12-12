@@ -4,6 +4,7 @@ namespace App\Services\News;
 
 use App\Enums\NewsStatus;
 use App\Http\Controllers\NewsController;
+use App\Jobs\CleanNewsContentJob;
 use App\Models\News;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -332,6 +333,37 @@ class NewsFilterService
      * clear-old.php: pending news created more than $days ago go to 4, except items the user picked. Counts only
      * unless $apply. Builder update, so captions are not edited. The ids go into the run file first, for undo.
      */
+    /**
+     * The 🧹Clean button for each id: queues CleanNewsContentJob in manual mode, which also sends a translated
+     * article back to translation. Only news in review that isn't cleaned and has no queued job.
+     */
+    public function clean(array $ids, bool $apply): array
+    {
+        $applied = false;
+        $lines = [];
+        foreach ($ids as $id) {
+            $news = News::find($id);
+            if ($news === null) {
+                $lines[] = "#$id not found";
+            } elseif ($news->status !== NewsStatus::PENDING_REVIEW) {
+                $lines[] = "#$id skipped (status {$news->status->value}, not in review)";
+            } elseif ($news->is_content_cleaned) {
+                $lines[] = "#$id skipped (already cleaned)";
+            } elseif (DB::table('jobs')->where('payload', 'like', "%i:$id;%")->exists()) {
+                $lines[] = "#$id skipped (a job is queued)";
+            } else {
+                $again = $news->is_translated && $news->language !== 'uk' ? ', then translated again' : '';
+                if ($apply) {
+                    CleanNewsContentJob::dispatch($id, 'manual');
+                    $applied = true;
+                }
+                $lines[] = "#$id " . ($apply ? 'cleaning queued' : 'would be cleaned') . "$again | " . $this->oneLine($news->publish_title ?: $news->title);
+            }
+        }
+
+        return ['applied' => $applied, 'lines' => $lines];
+    }
+
     public function clearOld(int $days, string $run, bool $apply): array
     {
         $pending = NewsStatus::PENDING_REVIEW->value;

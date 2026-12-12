@@ -6,7 +6,9 @@ use App\Enums\NewsStatus;
 use App\Http\Controllers\NewsController;
 use App\Models\News;
 use App\Services\News\NewsFilterService;
+use App\Jobs\CleanNewsContentJob;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
@@ -51,6 +53,34 @@ class NewsFilterServiceTest extends TestCase
         File::deleteDirectory($this->storage);
         Mockery::close();
         parent::tearDown();
+    }
+
+    public function test_clean_queues_the_button_job_only_for_uncleaned_news_in_review(): void
+    {
+        Bus::fake();
+        $this->news(1, ['language' => 'en']);
+        $this->news(2, ['language' => 'en', 'is_translated' => true, 'publish_title' => 'Лев']);
+        $this->news(3, ['is_content_cleaned' => true]);
+        $this->news(4, ['status' => 5]);
+        $this->news(5);
+        DB::table('jobs')->insert(['payload' => 'O:3:"Job":1:{s:2:"id";i:5;}']);
+
+        $dry = $this->service->clean([1, 2, 3, 4, 5, 99], false);
+        $this->assertFalse($dry['applied']);
+        $this->assertSame([
+            '#1 would be cleaned | news 1',
+            '#2 would be cleaned, then translated again | Лев',
+            '#3 skipped (already cleaned)',
+            '#4 skipped (status 5, not in review)',
+            '#5 skipped (a job is queued)',
+            '#99 not found',
+        ], $dry['lines']);
+        Bus::assertNothingDispatched();
+
+        $done = $this->service->clean([1, 2, 3], true);
+        $this->assertTrue($done['applied']);
+        $this->assertSame('#1 cleaning queued | news 1', $done['lines'][0]);
+        Bus::assertDispatchedTimes(CleanNewsContentJob::class, 2);
     }
 
     private function news(int $id, array $attrs = []): void

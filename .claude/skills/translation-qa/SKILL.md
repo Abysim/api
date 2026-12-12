@@ -29,7 +29,8 @@ executed files' comments (start with `workflow.mjs`); it is intentionally NOT re
 ## Over the Big Cats connector
 When the session has the Big Cats MCP connector and no `TQA_API_TOKEN`, use its tools for steps 1 and 3; steps 2
 and 4 stay the same. Without an id, `news_translation_queue` lists the cleaned news waiting for translation or its
-QA, oldest first: run the skill on each id, one at a time. Step 1: `news_translation_get` with `id`, and write its JSON reply unchanged to
+QA, oldest first: run the skill on each id, one at a time. `news_clean` (the 🧹Clean button, dry run unless
+`apply: true`) is only for news the user asks to clean. Step 1: `news_translation_get` with `id`, and write its JSON reply unchanged to
 `/tmp/tqa-<id>-source.json`. Step 3: apply the same stop-conditions as the poster (outcome `capped` → don't save
 unless the user says so), then `news_translation_save` with `id`, `title` and `content` from the workflow result,
 `lock` from the source file, `cycles` (the loop's `cyclesRun`) and `outcome`. The article text then passes

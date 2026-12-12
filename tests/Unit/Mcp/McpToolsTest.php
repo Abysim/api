@@ -4,6 +4,7 @@ namespace Tests\Unit\Mcp;
 
 use App\Mcp\Servers\BigCatsServer;
 use App\Mcp\Tools\NewsApplyTool;
+use App\Mcp\Tools\NewsCleanTool;
 use App\Mcp\Tools\NewsClearOldTool;
 use App\Mcp\Tools\NewsFollowupTool;
 use App\Mcp\Tools\NewsItemTool;
@@ -142,6 +143,17 @@ class McpToolsTest extends TestCase
         BigCatsServer::tool(NewsApplyTool::class, ['run' => 'r1', 'decisions' => array_fill_keys(range(1, 21), ['to' => 4, 'step' => 'ad', 'reason' => 'x'])])->assertHasErrors();
         BigCatsServer::tool(NewsFollowupTool::class)->assertSee('run r1');
         BigCatsServer::tool(NewsItemTool::class, ['id' => 8])->assertSee('"title":"Рись"');
+    }
+
+    public function test_news_clean(): void
+    {
+        $filter = Mockery::mock(NewsFilterService::class);
+        $this->app->instance(NewsFilterService::class, $filter);
+        $filter->shouldReceive('clean')->once()->with([7], false)->andReturn(['applied' => false, 'lines' => ['#7 would be cleaned | T']]);
+
+        BigCatsServer::tool(NewsCleanTool::class, ['run' => 'r1', 'ids' => [7]])->assertHasNoErrors()->assertSee('#7 would be cleaned');
+        BigCatsServer::tool(NewsCleanTool::class, ['run' => 'r1', 'ids' => range(1, 21)])->assertHasErrors();
+        BigCatsServer::tool(NewsCleanTool::class, ['ids' => [7]])->assertHasErrors();
     }
 
     public function test_news_translation_queue(): void
