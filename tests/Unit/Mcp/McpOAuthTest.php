@@ -2,6 +2,7 @@
 
 namespace Tests\Unit\Mcp;
 
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Laravel\Passport\Client;
 use Laravel\Passport\ClientRepository;
 use Mockery;
@@ -55,11 +56,12 @@ class McpOAuthTest extends TestCase
         ]);
     }
 
-    public function test_refuses_redirects_outside_the_allowed_hosts(): void
+    public function test_refuses_redirects_other_than_the_claude_callbacks(): void
     {
         $clients = Mockery::mock(ClientRepository::class);
         $clients->shouldNotReceive('create');
         $this->app->instance(ClientRepository::class, $clients);
+        $this->withoutMiddleware(ThrottleRequests::class);
 
         foreach ([
             [],
@@ -72,6 +74,10 @@ class McpOAuthTest extends TestCase
             ['redirect_uris' => ['https://claude.ai/cb,https://evil.com/cb']],
             ['redirect_uris' => ['https://claude.ai/cb#x']],
             ['redirect_uris' => ['https://claude.ai/cb', 'https://evil.com/cb']],
+            ['redirect_uris' => ['https://claude.ai/api/mcp/auth_callback/../../evil']],
+            ['redirect_uris' => ['https://claude.ai/api/mcp/auth_callback?x=1']],
+            ['redirect_uris' => ['https://CLAUDE.ai/api/mcp/auth_callback']],
+            ['redirect_uris' => ['https://claude.ai/api/mcp/auth_callback', 'https://claude.ai/oauth/other']],
         ] as $i => $body) {
             $this->postJson('/oauth/register', $body)->assertStatus(400, "case $i");
         }

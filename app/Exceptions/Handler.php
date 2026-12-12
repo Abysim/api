@@ -2,7 +2,9 @@
 
 namespace App\Exceptions;
 
+use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Exceptions\Handler as ExceptionHandler;
+use Illuminate\Http\Request;
 use Throwable;
 
 class Handler extends ExceptionHandler
@@ -25,6 +27,14 @@ class Handler extends ExceptionHandler
     {
         $this->reportable(function (Throwable $e) {
             //
+        });
+
+        // MCP clients must get the 401 (with laravel/mcp's WWW-Authenticate header) whatever their Accept header;
+        // the default would redirect a non-JSON request to the login page.
+        $this->renderable(function (AuthenticationException $e, Request $request) {
+            if ($request->is('mcp')) {
+                return response()->json(['message' => $e->getMessage()], 401);
+            }
         });
     }
 }

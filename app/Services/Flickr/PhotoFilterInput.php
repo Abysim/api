@@ -4,7 +4,6 @@ namespace App\Services\Flickr;
 
 use App\Enums\FlickrPhotoStatus;
 use Illuminate\Support\Facades\Validator;
-use Illuminate\Validation\ValidationException;
 
 /**
  * Input checks for the photo-filter operations, shared by the HTTP endpoints (PhotoFilterController) and the MCP
@@ -42,21 +41,15 @@ class PhotoFilterInput
         ];
     }
 
-    /** limit, offset, ids ("1,2,3" or a list of ids). */
+    /** limit, offset, ids ("1,2,3"). */
     public static function gone(array $input): array
     {
-        if (is_array($input['ids'] ?? null)) {
-            $input['ids'] = implode(',', $input['ids']);
-        }
         $v = Validator::validate($input, [
             'limit' => 'integer|min:1|max:' . self::MAX_GONE,
             'offset' => 'integer|min:0',
             'ids' => ['string', 'max:20000', 'regex:/^\d+(,\d+)*$/'],
         ]);
         $ids = isset($v['ids']) ? array_map('intval', explode(',', $v['ids'])) : [];
-        if (count($ids) > self::MAX_GONE) {
-            throw ValidationException::withMessages(['ids' => 'at most ' . self::MAX_GONE . ' ids per call']);
-        }
 
         return ['limit' => (int) ($v['limit'] ?? self::MAX_GONE), 'offset' => (int) ($v['offset'] ?? 0), 'ids' => $ids];
     }
@@ -64,6 +57,7 @@ class PhotoFilterInput
     /**
      * {"run": "...", "apply": false, "decisions": {"<id>": {"to": 4|7, "step": "...", "reason": "..."}},
      * "titles": {"<id>": {"title": "...", "tags": "#лев #білийлев", "reason": "..."}}, "kept": [ids]}.
+     * A photo id key that isn't one, or a title entry without title and tags, throws InvalidPhotoInput.
      */
     public static function apply(array $input): array
     {
@@ -85,13 +79,13 @@ class PhotoFilterInput
         foreach (['decisions', 'titles'] as $key) {
             foreach (array_keys($v[$key] ?? []) as $id) {
                 if (!preg_match('/^[1-9]\d*$/', (string) $id)) {
-                    throw ValidationException::withMessages([$key => "\"$id\" is not a photo id"]);
+                    throw new InvalidPhotoInput("$key: \"$id\" is not a photo id");
                 }
             }
         }
         foreach ($v['titles'] ?? [] as $id => $change) {
             if (!isset($change['title']) && !isset($change['tags'])) {
-                throw ValidationException::withMessages(["titles.$id" => 'give title or tags']);
+                throw new InvalidPhotoInput("titles.$id: give title or tags");
             }
         }
 

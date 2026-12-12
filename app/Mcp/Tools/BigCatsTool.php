@@ -1,0 +1,38 @@
+<?php
+
+namespace App\Mcp\Tools;
+
+use Laravel\Mcp\Request;
+use Laravel\Mcp\Response;
+use Laravel\Mcp\Server\Tool;
+
+abstract class BigCatsTool extends Tool
+{
+    /**
+     * Tool arguments as the HTTP endpoints see them: the MCP transport reads the raw body, so TrimStrings and
+     * ConvertEmptyStringsToNull don't run.
+     */
+    protected function input(Request $request): array
+    {
+        $clean = function ($value) use (&$clean) {
+            if (is_array($value)) {
+                return array_map($clean, $value);
+            }
+            if (is_string($value)) {
+                $value = trim($value);
+
+                return $value === '' ? null : $value;
+            }
+
+            return $value;
+        };
+
+        return $clean($request->all());
+    }
+
+    /** Response::json() escapes non-ASCII, which triples Ukrainian text. */
+    protected function json(mixed $data): Response
+    {
+        return Response::text(json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE));
+    }
+}

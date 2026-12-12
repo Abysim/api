@@ -7,11 +7,10 @@ use App\Services\Flickr\PhotoFilterService;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
-use Laravel\Mcp\Server\Tool;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[IsReadOnly]
-class PhotoFollowupTool extends Tool
+class PhotoFollowupTool extends BigCatsTool
 {
     protected string $name = 'photo_followup';
 
@@ -19,10 +18,10 @@ class PhotoFollowupTool extends Tool
 
     public function handle(Request $request, PhotoFilterService $service): Response
     {
-        $run = PhotoFilterInput::followup($request->all());
+        $run = PhotoFilterInput::followup($this->input($request));
         $result = $service->followup($run);
 
-        return $result === null ? Response::error($run !== null ? "no run file $run" : 'no run file yet') : Response::json($result);
+        return $result === null ? Response::error($run !== null ? "no run file $run" : 'no run file yet') : $this->json($result);
     }
 
     public function schema(JsonSchema $schema): array

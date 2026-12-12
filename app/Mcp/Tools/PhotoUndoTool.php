@@ -7,11 +7,10 @@ use App\Services\Flickr\PhotoFilterService;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
-use Laravel\Mcp\Server\Tool;
 use Laravel\Mcp\Server\Tools\Annotations\IsDestructive;
 
 #[IsDestructive]
-class PhotoUndoTool extends Tool
+class PhotoUndoTool extends BigCatsTool
 {
     protected string $name = 'photo_undo';
 
@@ -19,11 +18,11 @@ class PhotoUndoTool extends Tool
 
     public function handle(Request $request, PhotoFilterService $service): Response
     {
-        $v = PhotoFilterInput::undo($request->all());
+        $v = PhotoFilterInput::undo($this->input($request));
         set_time_limit(300);
         $result = $service->undo($v['run'], $v['ids'], $v['apply']);
 
-        return $result === null ? Response::error("no run file {$v['run']}") : Response::json($result);
+        return $result === null ? Response::error("no run file {$v['run']}") : $this->json($result);
     }
 
     public function schema(JsonSchema $schema): array

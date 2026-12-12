@@ -2,16 +2,16 @@
 
 namespace App\Mcp\Tools;
 
+use App\Services\Flickr\InvalidPhotoInput;
 use App\Services\Flickr\PhotoFilterInput;
 use App\Services\Flickr\PhotoFilterService;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
-use Laravel\Mcp\Server\Tool;
 use Laravel\Mcp\Server\Tools\Annotations\IsDestructive;
 
 #[IsDestructive]
-class PhotoApplyTool extends Tool
+class PhotoApplyTool extends BigCatsTool
 {
     protected string $name = 'photo_apply';
 
@@ -19,10 +19,14 @@ class PhotoApplyTool extends Tool
 
     public function handle(Request $request, PhotoFilterService $service): Response
     {
-        $v = PhotoFilterInput::apply($request->all());
+        try {
+            $v = PhotoFilterInput::apply($this->input($request));
+        } catch (InvalidPhotoInput $e) {
+            return Response::error($e->getMessage());
+        }
         set_time_limit(300);
 
-        return Response::json($service->apply($v['run'], $v['payload'], $v['apply']));
+        return $this->json($service->apply($v['run'], $v['payload'], $v['apply']));
     }
 
     public function schema(JsonSchema $schema): array

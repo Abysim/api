@@ -5,13 +5,13 @@ namespace App\Mcp\Tools;
 use App\Services\Flickr\PhotoFilterInput;
 use App\Services\Flickr\PhotoFilterService;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
+use Illuminate\Support\Facades\Validator;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
-use Laravel\Mcp\Server\Tool;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[IsReadOnly]
-class PhotoGoneTool extends Tool
+class PhotoGoneTool extends BigCatsTool
 {
     protected string $name = 'photo_gone';
 
@@ -19,10 +19,15 @@ class PhotoGoneTool extends Tool
 
     public function handle(Request $request, PhotoFilterService $service): Response
     {
-        $v = PhotoFilterInput::gone($request->all());
+        $input = $this->input($request);
+        Validator::validate($input, ['ids' => 'array|max:' . PhotoFilterInput::MAX_GONE, 'ids.*' => 'integer|min:1']);
+        if (isset($input['ids'])) {
+            $input['ids'] = implode(',', $input['ids']);
+        }
+        $v = PhotoFilterInput::gone($input);
         set_time_limit(120);
 
-        return Response::json($service->gone($v['limit'], $v['offset'], $v['ids']));
+        return $this->json($service->gone($v['limit'], $v['offset'], $v['ids']));
     }
 
     public function schema(JsonSchema $schema): array

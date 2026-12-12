@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use Laravel\Passport\ClientRepository;
 
@@ -44,8 +45,7 @@ class McpOAuthController extends Controller
 
     /**
      * RFC 7591 dynamic client registration: creates a public (PKCE, no secret) authorization-code client. Every
-     * redirect URI must be https on an allowed host (services.mcp.redirect_hosts), compared exactly, so look-alike
-     * hosts such as claude.ai.example.com are refused.
+     * redirect URI must be one of services.mcp.redirect_uris, compared as exact strings.
      */
     public function register(Request $request, ClientRepository $clients): JsonResponse
     {
@@ -55,9 +55,11 @@ class McpOAuthController extends Controller
             'client_name' => 'nullable|string|max:255',
         ]);
         $validator->after(function ($validator) use ($request) {
+            $allowed = config('services.mcp.redirect_uris', []);
             foreach ((array) $request->input('redirect_uris', []) as $i => $uri) {
-                if (is_string($uri) && !$this->allowedRedirect($uri)) {
+                if (is_string($uri) && !in_array($uri, $allowed, true)) {
                     $validator->errors()->add("redirect_uris.$i", 'not a permitted redirect URI');
+                    Log::warning('MCP client registration refused: ' . json_encode(['redirect_uri' => mb_substr($uri, 0, 300)], JSON_UNESCAPED_SLASHES));
                 }
             }
         });
@@ -80,17 +82,5 @@ class McpOAuthController extends Controller
             'token_endpoint_auth_method' => 'none',
             'scope' => implode(' ', self::SCOPES),
         ], 201, [], JSON_UNESCAPED_SLASHES);
-    }
-
-    private function allowedRedirect(string $uri): bool
-    {
-        $parts = parse_url($uri);
-        if ($parts === false || str_contains($uri, ',') || ($parts['scheme'] ?? '') !== 'https'
-            || isset($parts['user']) || isset($parts['pass']) || isset($parts['fragment']) || isset($parts['port'])) {
-            return false;
-        }
-        $hosts = array_map('strtolower', array_map('trim', config('services.mcp.redirect_hosts', [])));
-
-        return in_array(strtolower($parts['host'] ?? ''), $hosts, true);
     }
 }

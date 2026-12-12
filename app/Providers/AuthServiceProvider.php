@@ -17,6 +17,12 @@ class AuthServiceProvider extends ServiceProvider
         //
     ];
 
+    public function register(): void
+    {
+        parent::register();
+        Passport::ignoreRoutes();
+    }
+
     /**
      * Register any authentication / authorization services.
      */

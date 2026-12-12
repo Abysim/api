@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\Flickr\InvalidPhotoInput;
 use App\Services\Flickr\PhotoFilterInput;
 use App\Services\Flickr\PhotoFilterService;
 use Illuminate\Http\JsonResponse;
@@ -24,7 +25,7 @@ class PhotoFilterController extends Controller
      */
     public function queue(Request $request): JsonResponse|Response
     {
-        $v = PhotoFilterInput::queue($request->query());
+        $v = PhotoFilterInput::queue($request->all());
         $dump = $this->service->queue($v['limit'], $v['offset'], $v['fresh']);
         if ($v['format'] === 'json') {
             return response()->json($dump, 200, [], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
@@ -39,7 +40,7 @@ class PhotoFilterController extends Controller
      */
     public function gone(Request $request): JsonResponse
     {
-        $v = PhotoFilterInput::gone($request->query());
+        $v = PhotoFilterInput::gone($request->all());
         set_time_limit(120);
 
         return response()->json($this->service->gone($v['limit'], $v['offset'], $v['ids']), 200, [], JSON_UNESCAPED_UNICODE);
@@ -52,7 +53,11 @@ class PhotoFilterController extends Controller
      */
     public function apply(Request $request): JsonResponse
     {
-        $v = PhotoFilterInput::apply($request->all());
+        try {
+            $v = PhotoFilterInput::apply($request->all());
+        } catch (InvalidPhotoInput $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
         set_time_limit(300);
 
         return response()->json($this->service->apply($v['run'], $v['payload'], $v['apply']), 200, [], JSON_UNESCAPED_UNICODE);
@@ -73,7 +78,7 @@ class PhotoFilterController extends Controller
     /** ?run= (default: the latest run with decisions or kept photos). */
     public function followup(Request $request): JsonResponse
     {
-        $run = PhotoFilterInput::followup($request->query());
+        $run = PhotoFilterInput::followup($request->all());
         $result = $this->service->followup($run);
 
         return $result === null

@@ -6,11 +6,10 @@ use App\Services\News\NewsTranslationService;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
-use Laravel\Mcp\Server\Tool;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[IsReadOnly]
-class NewsTranslationGetTool extends Tool
+class NewsTranslationGetTool extends BigCatsTool
 {
     protected string $name = 'news_translation_get';
 
@@ -21,7 +20,7 @@ class NewsTranslationGetTool extends Tool
         $id = (int) $request->validate(['id' => 'required|integer|min:1'])['id'];
         $data = $service->show($id);
 
-        return $data === null ? Response::error("news $id not found") : Response::json($data);
+        return $data === null ? Response::error("news $id not found") : $this->json($data);
     }
 
     public function schema(JsonSchema $schema): array

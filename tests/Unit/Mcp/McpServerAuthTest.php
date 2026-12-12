@@ -39,6 +39,16 @@ class McpServerAuthTest extends TestCase
         );
     }
 
+    public function test_401_does_not_depend_on_the_accept_header(): void
+    {
+        foreach (['text/event-stream', '*/*'] as $accept) {
+            $response = $this->post('/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize'], ['Accept' => $accept]);
+
+            $response->assertStatus(401);
+            $this->assertStringContainsString('resource_metadata=', (string) $response->headers->get('WWW-Authenticate'), $accept);
+        }
+    }
+
     public function test_other_users_and_tokens_without_the_scope_are_refused(): void
     {
         Passport::actingAs($this->user(2), ['mcp:use'], 'api');

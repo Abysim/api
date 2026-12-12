@@ -102,6 +102,7 @@ return [
 
     // MCP server OAuth: hosts allowed as redirect_uri in dynamic client registration (exact match, https only).
     'mcp' => [
-        'redirect_hosts' => array_filter(explode(',', env('MCP_REDIRECT_HOSTS', 'claude.ai,claude.com'))),
+        // Exact OAuth redirect URIs a client may register for /mcp (Claude's connector callbacks).
+        'redirect_uris' => array_filter(explode(',', env('MCP_REDIRECT_URIS', 'https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback'))),
     ],
 ];

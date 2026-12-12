@@ -7,11 +7,10 @@ use App\Services\Flickr\PhotoFilterService;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
-use Laravel\Mcp\Server\Tool;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[IsReadOnly]
-class PhotoQueueTool extends Tool
+class PhotoQueueTool extends BigCatsTool
 {
     protected string $name = 'photo_queue';
 
@@ -19,10 +18,12 @@ class PhotoQueueTool extends Tool
 
     public function handle(Request $request, PhotoFilterService $service): Response
     {
-        $v = PhotoFilterInput::queue($request->all() + ['format' => 'text']);
+        $input = $this->input($request);
+        $input['format'] ??= 'text';
+        $v = PhotoFilterInput::queue($input);
         $dump = $service->queue($v['limit'], $v['offset'], $v['fresh']);
 
-        return $v['format'] === 'json' ? Response::json($dump) : Response::text($service->sheet($dump, $v['gone']));
+        return $v['format'] === 'json' ? $this->json($dump) : Response::text($service->sheet($dump, $v['gone']));
     }
 
     public function schema(JsonSchema $schema): array

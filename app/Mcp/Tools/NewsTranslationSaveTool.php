@@ -6,11 +6,10 @@ use App\Services\News\NewsTranslationService;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
-use Laravel\Mcp\Server\Tool;
 use Laravel\Mcp\Server\Tools\Annotations\IsDestructive;
 
 #[IsDestructive]
-class NewsTranslationSaveTool extends Tool
+class NewsTranslationSaveTool extends BigCatsTool
 {
     protected string $name = 'news_translation_save';
 
@@ -19,9 +18,9 @@ class NewsTranslationSaveTool extends Tool
     public function handle(Request $request, NewsTranslationService $service): Response
     {
         $id = (int) $request->validate(['id' => 'required|integer|min:1'])['id'];
-        [$status, $body] = $service->update($id, $request->all(), ['via' => 'mcp']);
+        [$status, $body] = $service->update($id, $this->input($request), ['via' => 'mcp']);
 
-        return $status === 200 ? Response::json($body) : Response::error("HTTP $status: " . json_encode($body, JSON_UNESCAPED_UNICODE));
+        return $status === 200 ? $this->json($body) : Response::error("HTTP $status: " . json_encode($body, JSON_UNESCAPED_UNICODE));
     }
 
     public function schema(JsonSchema $schema): array

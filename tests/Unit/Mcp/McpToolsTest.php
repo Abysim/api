@@ -71,6 +71,7 @@ class McpToolsTest extends TestCase
         BigCatsServer::tool(PhotoApplyTool::class, ['run' => 'r1', 'decisions' => ['1' => ['to' => 5, 'step' => 'x', 'reason' => 'x']]])
             ->assertHasErrors();
         BigCatsServer::tool(PhotoApplyTool::class, ['run' => 'r1', 'titles' => ['1' => ['tags' => 'лев']]])->assertHasErrors();
+        BigCatsServer::tool(PhotoApplyTool::class, ['run' => 'r1', 'titles' => ['x' => ['title' => 'Лев']]])->assertHasErrors(['titles: "x" is not a photo id']);
     }
 
     public function test_undo_and_followup_report_a_missing_run(): void
@@ -87,13 +88,15 @@ class McpToolsTest extends TestCase
     {
         $this->news->shouldReceive('show')->with(5)->andReturn(['id' => 5, 'lock' => str_repeat('a', 32)]);
         $this->news->shouldReceive('show')->with(6)->andReturn(null);
+        $this->news->shouldReceive('show')->with(7)->andReturn(['publish_title' => 'Лев']);
         $this->news->shouldReceive('update')->once()
-            ->with(5, ['id' => 5, 'title' => 'T', 'content' => 'C', 'lock' => str_repeat('b', 32)], ['via' => 'mcp'])
+            ->with(5, ['id' => 5, 'title' => 'T', 'content' => 'C', 'lock' => str_repeat('b', 32), 'outcome' => null], ['via' => 'mcp'])
             ->andReturn([409, ['error' => 'optimistic lock failed']]);
 
         BigCatsServer::tool(NewsTranslationGetTool::class, ['id' => 5])->assertHasNoErrors()->assertSee(str_repeat('a', 32));
+        BigCatsServer::tool(NewsTranslationGetTool::class, ['id' => 7])->assertSee('"publish_title":"Лев"');
         BigCatsServer::tool(NewsTranslationGetTool::class, ['id' => 6])->assertHasErrors(['news 6 not found']);
-        BigCatsServer::tool(NewsTranslationSaveTool::class, ['id' => 5, 'title' => 'T', 'content' => 'C', 'lock' => str_repeat('b', 32)])
+        BigCatsServer::tool(NewsTranslationSaveTool::class, ['id' => 5, 'title' => ' T ', 'content' => "C\n", 'lock' => str_repeat('b', 32), 'outcome' => ''])
             ->assertHasErrors();
     }
 }

@@ -144,6 +144,21 @@ class PhotoFilterControllerTest extends TestCase
         $this->postJson('/flickr-photo/filter/undo', ['run' => '../x', 'ids' => [1]], $this->headers())->assertStatus(422);
     }
 
+    public function test_keeps_the_old_responses_of_the_shared_input_checks(): void
+    {
+        $this->service->shouldNotReceive('apply');
+        $this->service->shouldReceive('gone')->once()->with(50, 0, range(1, 60))->andReturn(['gone' => [], 'next_offset' => 50]);
+        $this->service->shouldReceive('followup')->once()->with('r1')->andReturn(['run' => 'r1']);
+
+        $this->postJson('/flickr-photo/filter/apply', ['run' => 'r1', 'decisions' => ['x' => ['to' => 4, 'step' => 'gone', 'reason' => 'r']]], $this->headers())
+            ->assertStatus(422)->assertExactJson(['message' => 'decisions: "x" is not a photo id']);
+        $this->postJson('/flickr-photo/filter/apply', ['run' => 'r1', 'titles' => ['5' => ['reason' => 'r']]], $this->headers())
+            ->assertStatus(422)->assertExactJson(['message' => 'titles.5: give title or tags']);
+        $this->getJson('/flickr-photo/filter/gone?ids=' . implode(',', range(1, 60)), $this->headers())->assertOk();
+        $this->getJson('/flickr-photo/filter/gone?ids[]=1', $this->headers())->assertStatus(422);
+        $this->json('GET', '/flickr-photo/filter/followup', ['run' => 'r1'], $this->headers())->assertOk();
+    }
+
     public function test_followup_404_without_run_file(): void
     {
         $this->service->shouldReceive('followup')->once()->with(null)->andReturn(null);
