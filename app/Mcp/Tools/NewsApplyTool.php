@@ -25,8 +25,8 @@ class NewsApplyTool extends BigCatsTool
             'apply' => 'boolean',
             'decisions' => 'array|max:50',
             'decisions.*.to' => 'required|integer|in:' . NewsStatus::REJECTED_MANUALLY->value . ',' . NewsStatus::REJECTED_AS_OFF_TOPIC->value,
-            'decisions.*.step' => ['required', 'string', 'max:32', 'regex:/^[a-z-]+$/'],
-            'decisions.*.reason' => 'required|string|max:200',
+            'decisions.*.step' => 'nullable|string|max:32',
+            'decisions.*.reason' => 'nullable|string|max:200',
             'kept' => 'array|max:1000',
             'kept.*' => 'integer|min:1',
         ]);

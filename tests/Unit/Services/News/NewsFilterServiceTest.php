@@ -97,7 +97,7 @@ class NewsFilterServiceTest extends TestCase
 
     public function test_clear_old_skips_picked_items_and_undo_sets_both_kinds_back(): void
     {
-        $this->news(1, ['created_at' => now()->subDays(10)]);
+        $this->news(1, ['created_at' => now()->subDays(10), 'message_id' => 11]);
         $this->news(2, ['created_at' => now()->subDays(10), 'is_translated' => true]);
         $this->news(3);
         $this->news(4);
@@ -123,6 +123,34 @@ class NewsFilterServiceTest extends TestCase
         $this->assertSame(['#1 -> status 3', '#4 -> status 3'], $this->service->undo('r2', [1, 4], true)['lines']);
         $this->assertSame(['#4 not in run r2'], $this->service->undo('r2', [4], true)['lines']);
         $this->assertNull($this->service->undo('missing', [1], false));
+    }
+
+    public function test_undo_keeps_failed_restores_in_the_run_file(): void
+    {
+        foreach ([1, 2, 3] as $id) {
+            $this->news($id);
+        }
+        $this->news(4, ['created_at' => now()->subDays(10)]);
+        $this->controller->shouldReceive('decline')->times(3)->andReturnUsing($this->setStatus(NewsStatus::REJECTED_MANUALLY));
+        $this->service->apply('r3', ['decisions' => array_fill_keys([1, 2, 3], ['to' => 4, 'step' => null, 'reason' => null])], true);
+        $this->service->clearOld(7, 'r3', true);
+        $this->controller->shouldReceive('restore')->andReturnUsing(fn (News $m) => match ($m->id) {
+            1 => false,
+            2 => 'queued',
+            3 => throw new \RuntimeException('telegram down'),
+        });
+
+        $this->assertSame([
+            '#1 not restored (status 4; the review message could not be sent), kept in the run file',
+            '#2 media reload queued; it returns to review when the job finishes (status 4). Kept in the run file: check it later and undo again if it fell back to 4',
+            '#3 error: telegram down',
+            '#3 not restored (status 4; the review message could not be sent), kept in the run file',
+            '#4 old-item clear not undone (no review message; restore it from the bot)',
+        ], $this->service->undo('r3', [1, 2, 3, 4], true)['lines']);
+        $file = json_decode(file_get_contents("{$this->storage}/app/news-filter/r3.json"), true);
+        $this->assertSame([1, 2, 3], array_keys($file['decisions']));
+        $this->assertSame(['to' => 4, 'step' => '', 'reason' => ''], array_diff_key($file['decisions'][1], ['at' => 1]));
+        $this->assertArrayNotHasKey('undone', $file);
     }
 
     public function test_followup_groups_a_runs_items(): void

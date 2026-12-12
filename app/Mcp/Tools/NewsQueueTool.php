@@ -14,21 +14,25 @@ class NewsQueueTool extends BigCatsTool
 {
     protected string $name = 'news_queue';
 
-    protected string $description = 'The news review sheet (news-filter steps 2-3): one block per pending news item (status 3) with hints, then possible duplicates among pending items and repeats of news approved in the last 21 days. Pages through the items with limit/offset; duplicate checks always run against every pending item. Items marked as picked by the user stay as they are.';
+    protected string $description = 'The news review sheet (news-filter steps 2-3): one block per pending news item (status 3) with hints, then possible duplicates among pending items and repeats of news approved in the last 21 days. Pages through the items by id (after_id; the header gives the next one), so declining items between pages skips nothing; duplicate checks always run against every pending item. Items marked as picked by the user stay as they are.';
 
     public function handle(Request $request, NewsFilterService $service): Response
     {
-        $v = Validator::validate($this->input($request), ['limit' => 'integer|min:1|max:100', 'offset' => 'integer|min:0']);
+        $v = Validator::validate($this->input($request), ['limit' => 'integer|min:1|max:100', 'after_id' => 'integer|min:0']);
+        $pending = $service->pendingCount();
+        if ($pending > NewsFilterService::MAX_SHEET_PENDING) {
+            return Response::error("$pending pending items, more than one sheet can hold (" . NewsFilterService::MAX_SHEET_PENDING . '): run news_clear_old first');
+        }
         set_time_limit(120);
 
-        return Response::text($service->sheet($service->dump(), (int) ($v['limit'] ?? 40), (int) ($v['offset'] ?? 0)));
+        return Response::text($service->sheet($service->dump(), (int) ($v['limit'] ?? 40), (int) ($v['after_id'] ?? 0)));
     }
 
     public function schema(JsonSchema $schema): array
     {
         return [
             'limit' => $schema->integer()->min(1)->max(100)->description('Items per page, default 40.'),
-            'offset' => $schema->integer()->min(0)->description('Start from this item; the sheet header gives the next offset.'),
+            'after_id' => $schema->integer()->min(0)->description('Show items with a higher id; the sheet header gives the next after_id.'),
         ];
     }
 }

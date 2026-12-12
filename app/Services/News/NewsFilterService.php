@@ -38,13 +38,20 @@ class NewsFilterService
         lion lions lioness tiger tigers leopard leopards snow cheetah cheetahs jaguar jaguars puma pumas cougar cougars
         lynx lynxes bobcat bobcats caracal serval ocelot panther panthers';
 
+    // sheet.mjs runs in JS: \w, \b and \d are ASCII there, \s is this set. PHP's /u turns on Unicode classes, so
+    // these patterns use the (*UTF) verb instead, which keeps \p{L} working without changing \w, \b and \d.
+    private const WS = '\t\n\x{0B}\f\r \x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}';
+
     private const PICKED = ['is_content_cleaned' => 'cleaned', 'is_translated' => 'translated', 'is_auto' => 'auto', 'queued' => 'queued'];
 
     private const HINTS = [
-        'wall' => "/subscribers? only|subscribe to (?:continue|read)|continue reading|already a subscriber|(?:sign|log) in to (?:continue|read)|verify (?:that )?you(?:'re| are) (?:a )?human|enable javascript|are you a robot|access denied|captcha/iu",
-        'shop' => '/stock photo|licensable|royalty[- ]free|add to (?:cart|basket)|buy now|free shipping|\$\d+\.\d\d\b/iu',
-        'promo' => '/sponsored content|book now|itinerary|\btickets?\b|event details|date and time|join us|podcast|episode|\bregister\b|квитк|на правах реклами|партнерський матеріал/iu',
+        'wall' => "/(*UTF)subscribers? only|subscribe to (?:continue|read)|continue reading|already a subscriber|(?:sign|log) in to (?:continue|read)|verify (?:that )?you(?:'re| are) (?:a )?human|enable javascript|are you a robot|access denied|captcha/i",
+        'shop' => '/(*UTF)stock photo|licensable|royalty[- ]free|add to (?:cart|basket)|buy now|free shipping|\$\d+\.\d\d\b/i',
+        'promo' => '/(*UTF)sponsored content|book now|itinerary|\btickets?\b|event details|date and time|join us|podcast|episode|\bregister\b|квитк|на правах реклами|партнерський матеріал/i',
     ];
+
+    /** Above this the sheet would pass PHP's 128 MB limit (about 70 MB at 1000 items, measured): clear old items first. */
+    public const MAX_SHEET_PENDING = 900;
 
     private array $stop;
     private array $generic;
@@ -111,6 +118,11 @@ class NewsFilterService
         return ['pending' => $pending, 'recent' => $recent];
     }
 
+    public function pendingCount(): int
+    {
+        return News::where('status', NewsStatus::PENDING_REVIEW->value)->count();
+    }
+
     /** One news item with the dump's fields, its status and full content. */
     public function item(int $id): ?array
     {
@@ -142,10 +154,11 @@ class NewsFilterService
 
     /**
      * sheet.mjs: one block per pending item, then candidate duplicate pairs among pending items and against recent
-     * approved news. Only items $offset..$offset+$limit get blocks, and only pairs that involve them are listed;
-     * the comparisons still run against every pending item.
+     * approved news. Only the first $limit items with an id above $afterId get blocks, and only pairs that involve
+     * them are listed; the comparisons still run against every pending item. An id cursor, not an offset, so items
+     * declined between pages don't shift the next page.
      */
-    public function sheet(array $dump, int $limit, int $offset): string
+    public function sheet(array $dump, int $limit, int $afterId = 0): string
     {
         $pendingTexts = array_map(fn ($p) => $this->plain($p['content']), $dump['pending']);
         $recentLedes = array_map(fn ($r) => $this->plain($r['lede']), $dump['recent']);
@@ -181,7 +194,7 @@ class NewsFilterService
                     $hints[] = "$name(" . mb_strtolower($hit[0]) . ')';
                 }
             }
-            if (preg_match('/\bzoos?\b|zoological|safari park|wildlife park|зоопарк/iu', ($p['title'] ?? '') . ' ' . mb_substr($text, 0, 600))) {
+            if (preg_match('/(*UTF)\bzoos?\b|zoological|safari park|wildlife park|зоопарк/i', ($p['title'] ?? '') . ' ' . $this->jsSlice($text, 0, 600))) {
                 $hints[] = 'zoo';
             }
             $items[] = $p + [
@@ -210,7 +223,8 @@ class NewsFilterService
         $rareMax = max(6, (int) ceil(count($items) / 10));
         $sharedRare = fn (array $a, array $b) => array_values(array_filter(array_keys(array_intersect_key($a, $b)), fn ($n) => $df[$n] <= $rareMax));
 
-        $page = array_slice($items, $offset, $limit);
+        $after = array_values(array_filter($items, fn ($p) => $p['id'] > $afterId));
+        $page = array_slice($after, 0, $limit);
         $pageIds = array_flip(array_column($page, 'id'));
 
         $pairs = [];
@@ -224,8 +238,8 @@ class NewsFilterService
                 $text = $this->jaccard($a['shingles'], $b['shingles']);
                 $shared = $sharedRare($a['names'], $b['names']);
                 $why = [];
-                $title >= 0.3 && $why[] = sprintf('title %.2f', $title);
-                $text >= 0.03 && $why[] = sprintf('text %.3f', $text);
+                $title >= 0.3 && $why[] = 'title ' . $this->toFixed($title, 2);
+                $text >= 0.03 && $why[] = 'text ' . $this->toFixed($text, 3);
                 count($shared) >= 2 && $why[] = 'names ' . implode(', ', array_slice($shared, 0, 6));
                 if ($why) {
                     $pairs[] = ['a' => $a, 'b' => $b, 'why' => $why, 'score' => count($why) + $title + $text * 5];
@@ -240,8 +254,8 @@ class NewsFilterService
                 $text = count($r['shingles']) >= 20 ? $this->containment($r['shingles'], $p['shingles']) : 0;
                 $shared = $sharedRare($p['names'], $r['names']);
                 $why = [];
-                $title >= 0.3 && $why[] = sprintf('title %.2f', $title);
-                $text >= 0.15 && $why[] = sprintf('lede in text %.2f', $text);
+                $title >= 0.3 && $why[] = 'title ' . $this->toFixed($title, 2);
+                $text >= 0.15 && $why[] = 'lede in text ' . $this->toFixed($text, 2);
                 count($shared) >= 2 && $why[] = 'names ' . implode(', ', array_slice($shared, 0, 6));
                 if ($why) {
                     $repeats[] = ['p' => $p, 'r' => $r, 'why' => $why, 'score' => count($why) + $title + $text];
@@ -249,9 +263,9 @@ class NewsFilterService
             }
         }
 
-        $next = $offset + count($page) < count($items) ? $offset + count($page) : null;
-        $out = [sprintf('pending: %d | recent approved/published/processing: %d | shown: %d from offset %d | next offset: %s',
-            count($items), count($recent), count($page), $offset, $next ?? 'none')];
+        $next = count($after) > count($page) ? end($page)['id'] : null;
+        $out = [sprintf('pending: %d | recent approved/published/processing: %d | shown: %d after id %d | next after_id: %s',
+            count($items), count($recent), count($page), $afterId, $next ?? 'none')];
         $touched = array_filter($items, fn ($p) => $p['touched']);
         if ($touched) {
             $out[] = 'picked by the user (cleaned, translated, auto or queued), leave alone: '
@@ -267,9 +281,9 @@ class NewsFilterService
             if ($p['publish_title'] && $p['publish_title'] !== $p['title']) {
                 $out[] = "  publish: {$p['publish_title']}";
             }
-            $out[] = '  head: ' . mb_substr($p['text'], 0, 300);
-            if (mb_strlen($p['text']) > 300) {
-                $out[] = '  tail: …' . mb_substr($p['text'], -160);
+            $out[] = '  head: ' . $this->jsSlice($p['text'], 0, 300);
+            if ($this->jsLength($p['text']) > 300) {
+                $out[] = '  tail: …' . $this->jsSlice($p['text'], -160);
             }
         }
 
@@ -358,12 +372,12 @@ class NewsFilterService
                 continue;
             }
             if (!$apply) {
-                $lines[] = "#$id would go to $to: {$decision['reason']}";
+                $lines[] = "#$id would go to $to: " . ($decision['reason'] ?? '');
                 continue;
             }
 
             $this->record($run, function (array &$data) use ($id, $to, $decision) {
-                $data['decisions'][$id] = ['to' => $to, 'step' => $decision['step'], 'reason' => $decision['reason'], 'at' => now()->toDateTimeString()];
+                $data['decisions'][$id] = ['to' => $to, 'step' => $decision['step'] ?? '', 'reason' => $decision['reason'] ?? '', 'at' => now()->toDateTimeString()];
             });
             try {
                 $to === NewsStatus::REJECTED_AS_OFF_TOPIC->value ? $this->controller->offtopic($model) : $this->controller->decline($model);
@@ -442,15 +456,25 @@ class NewsFilterService
                 } elseif (!$apply) {
                     $lines[] = "#$id would go back to review";
                 } else {
-                    $this->record($run, function (array &$data) use ($id) {
-                        $data['undone'][$id] = $data['decisions'][$id] + ['undone_at' => now()->toDateTimeString()];
-                        unset($data['decisions'][$id]);
-                    });
+                    // Recorded only once restore() succeeded, so a failed undo stays in decisions and can be retried.
                     try {
                         $result = $this->controller->restore($model);
-                        $lines[] = "#$id -> status {$model->refresh()->status->value}" . (is_string($result) ? " ($result)" : '');
                     } catch (Throwable $e) {
+                        $result = false;
                         $lines[] = "#$id error: {$e->getMessage()}";
+                    }
+                    $status = $model->refresh()->status;
+                    if ($result === true && $status === NewsStatus::PENDING_REVIEW) {
+                        $this->record($run, function (array &$data) use ($id) {
+                            $data['undone'][$id] = $data['decisions'][$id] + ['undone_at' => now()->toDateTimeString()];
+                            unset($data['decisions'][$id]);
+                            $data['old']['ids'] = array_values(array_diff($data['old']['ids'] ?? [], [$id]));
+                        });
+                        $lines[] = "#$id -> status 3";
+                    } elseif ($result === 'queued') {
+                        $lines[] = "#$id media reload queued; it returns to review when the job finishes (status {$status->value}). Kept in the run file: check it later and undo again if it fell back to {$decision['to']}";
+                    } else {
+                        $lines[] = "#$id not restored (status {$status->value}; the review message could not be sent), kept in the run file";
                     }
                     sleep(1);
                 }
@@ -459,15 +483,18 @@ class NewsFilterService
 
             if ($model->status !== NewsStatus::REJECTED_MANUALLY) {
                 $lines[] = "#$id old-item clear not undone (status is now {$model->status->value})";
+            } elseif (!$model->message_id) {
+                $lines[] = "#$id old-item clear not undone (no review message; restore it from the bot)";
             } elseif (!$apply) {
                 $lines[] = "#$id would go back to pending (cleared as old)";
-            } else {
+            } elseif (News::whereKey($id)->where('status', NewsStatus::REJECTED_MANUALLY->value)->update(['status' => NewsStatus::PENDING_REVIEW->value])) {
                 $this->record($run, function (array &$data) use ($id) {
                     $data['old']['ids'] = array_values(array_diff($data['old']['ids'] ?? [], [$id]));
                     $data['undone_old'][] = $id;
                 });
-                News::whereKey($id)->where('status', NewsStatus::REJECTED_MANUALLY->value)->update(['status' => NewsStatus::PENDING_REVIEW->value]);
                 $lines[] = "#$id -> status 3";
+            } else {
+                $lines[] = "#$id old-item clear not undone (changed meanwhile)";
             }
         }
 
@@ -551,26 +578,27 @@ class NewsFilterService
 
     private function plain(?string $s): string
     {
+        $ws = self::WS;
         $s = (string) $s;
         foreach ([
-            ['/<[^>]+>/u', ' '],
-            ['/!\[[^\]]*\]\([^)]*\)/u', ' '],
-            ['/\[([^\]]*)\]\([^)]*\)/u', '$1'],
-            ['/https?:\/\/\S+/u', ' '],
-            ['/&nbsp;|&#160;/u', ' '],
-            ['/&amp;/u', '&'],
-            ['/&quot;/u', '"'],
-            ['/&#0?39;|&apos;/u', "'"],
+            ['/(*UTF)<[^>]+>/', ' '],
+            ['/(*UTF)!\[[^\]]*\]\([^)]*\)/', ' '],
+            ['/(*UTF)\[([^\]]*)\]\([^)]*\)/', '$1'],
+            ["/(*UTF)https?:\\/\\/[^$ws]+/", ' '],
+            ['/(*UTF)&nbsp;|&#160;/', ' '],
+            ['/(*UTF)&amp;/', '&'],
+            ['/(*UTF)&quot;/', '"'],
+            ['/(*UTF)&#0?39;|&apos;/', "'"],
             // Emails, handles, hashtags and bare domains spell names in lower case.
-            ['/[\w.+-]{1,64}@[\w-]+(?:\.[\w-]+)+/u', ' '],
-            ['/(?<![\w&])[@#][\p{L}\p{N}_]+/u', ' '],
-            ['/\b(?:[a-z0-9-]{1,63}\.){1,8}(?:com|org|net|gov|edu|info|news|io|tv|ua|uk|au|za)\b/u', ' '],
-            ['/[\s\x{00A0}]+/u', ' '],
+            ['/(*UTF)[\w.+-]{1,64}@[\w-]+(?:\.[\w-]+)+/', ' '],
+            ['/(*UTF)(?<![\w&])[@#][\p{L}\p{N}_]+/', ' '],
+            ['/(*UTF)\b(?:[a-z0-9-]{1,63}\.){1,8}(?:com|org|net|gov|edu|info|news|io|tv|ua|uk|au|za)\b/', ' '],
+            ["/(*UTF)[$ws]+/", ' '],
         ] as [$re, $to]) {
             $s = preg_replace($re, $to, $s) ?? $s;
         }
 
-        return trim($s);
+        return preg_replace("/(*UTF)^[$ws]+|[$ws]+$/", '', $s);
     }
 
     private function words(string $s): array
@@ -582,14 +610,15 @@ class NewsFilterService
 
     private function titleSet(?string $s): array
     {
-        return array_flip(array_filter($this->words((string) $s), fn ($w) => mb_strlen($w) > 2 && !isset($this->stop[$w])));
+        return array_flip(array_filter($this->words((string) $s), fn ($w) => $this->jsLength($w) > 2 && !isset($this->stop[$w])));
     }
 
     private function shingles(array $w): array
     {
         $out = [];
         for ($i = 0; $i + 2 < count($w); $i++) {
-            $out["{$w[$i]} {$w[$i + 1]} {$w[$i + 2]}"] = true;
+            // Integer keys take a fraction of the memory of string keys; a crc32 collision is negligible here.
+            $out[crc32("{$w[$i]} {$w[$i + 1]} {$w[$i + 2]}")] = true;
         }
 
         return $out;
@@ -599,17 +628,49 @@ class NewsFilterService
     private function names(string $text, array $lowerDocs): array
     {
         $out = [];
+        $ws = self::WS;
         preg_match_all('/(?<![\p{L}\p{N}])\p{Lu}\p{L}{2,}/u', $text, $m, PREG_OFFSET_CAPTURE);
         foreach ($m[0] as [$word, $offset]) {
             $name = mb_strtolower($word);
-            $before = mb_substr(mb_strcut($text, max(0, $offset - 24), min($offset, 24)), -6);
-            $opensSentence = preg_match('/(?:^|[.!?:"“”«»])\s*$/u', $before) && !preg_match('/\b(?:Mr|Mrs|Ms|Dr|Prof|St)\.\s*$/u', $before);
+            // The 6 UTF-16 units before the word, as JS text.slice(index - 6, index) gives them.
+            $start = max(0, $offset - 32);
+            while ($start < $offset && (ord($text[$start]) & 0xC0) === 0x80) {
+                $start++;
+            }
+            $before = $this->jsSlice(substr($text, $start, $offset - $start), -6);
+            $opensSentence = preg_match("/(*UTF)(?:^|[.!?:\"“”«»])[$ws]*$/", $before)
+                && !preg_match("/(*UTF)\\b(?:Mr|Mrs|Ms|Dr|Prof|St)\\.[$ws]*$/", $before);
             if (!isset($this->generic[$name]) && ($lowerDocs[$name] ?? 0) < 2 && !$opensSentence) {
                 $out[$name] = true;
             }
         }
 
         return $out;
+    }
+
+    /** JS String length: UTF-16 code units. */
+    private function jsLength(string $s): int
+    {
+        return intdiv(strlen(mb_convert_encoding($s, 'UTF-16LE', 'UTF-8')), 2);
+    }
+
+    /** JS String slice() in UTF-16 code units; a negative start counts from the end. */
+    private function jsSlice(string $s, int $start, ?int $length = null): string
+    {
+        $u = mb_convert_encoding($s, 'UTF-16LE', 'UTF-8');
+        $part = $length === null ? substr($u, $start * 2) : substr($u, $start * 2, $length * 2);
+
+        return mb_convert_encoding($part, 'UTF-8', 'UTF-16LE');
+    }
+
+    /** JS Number toFixed() for 0 <= x < 10: the nearest, ties to the larger, on the exact binary value. */
+    private function toFixed(float $x, int $digits): string
+    {
+        [$int, $frac] = explode('.', sprintf('%.53F', $x));
+        $n = (int) ($int . substr($frac, 0, $digits)) + ($frac[$digits] >= '5' ? 1 : 0);
+        $n = str_pad((string) $n, $digits + 1, '0', STR_PAD_LEFT);
+
+        return substr($n, 0, -$digits) . '.' . substr($n, -$digits);
     }
 
     private function jaccard(array $a, array $b): float
