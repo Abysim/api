@@ -12,21 +12,21 @@ class VerifyApiToken
     /**
      * Guard internal API endpoints with a shared bearer token.
      *
-     * The token lives in `.env` (TQA_API_TOKEN) on bigcats and is sent by the
-     * translation-qa haiku agents as `Authorization: Bearer <token>`. Fail-closed
-     * (rejects when the server token is unset) and uses a timing-safe compare so
+     * $name picks the token: config("services.$name.token"), e.g. `api.token:photo_filter`
+     * (PHOTO_FILTER_API_TOKEN); the default `tqa` is TQA_API_TOKEN, sent by the translation-qa
+     * agents. Fail-closed (rejects when the server token is unset) and uses a timing-safe compare so
      * the token can't be recovered byte-by-byte from response timing.
      */
-    public function handle(Request $request, Closure $next): Response
+    public function handle(Request $request, Closure $next, string $name = 'tqa'): Response
     {
-        $expected = config('services.tqa.token');
+        $expected = config("services.$name.token");
         $provided = $request->bearerToken();
 
         if (!is_string($expected) || $expected === ''
             || !is_string($provided)
             || !hash_equals($expected, $provided)
         ) {
-            Log::warning('translation-qa auth rejected: ' . json_encode([
+            Log::warning("api token ($name) rejected: " . json_encode([
                 'ip' => $request->ip(),
                 'ua' => $request->userAgent(),
                 'path' => $request->path(),
