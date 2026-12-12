@@ -6,7 +6,6 @@ use App\Mcp\Tools\AdminStatsTool;
 use App\Mcp\Tools\ArtisanTool;
 use App\Mcp\Tools\LogsTool;
 use App\Mcp\Tools\QueueJobsTool;
-use App\Mcp\Tools\BlueskyPostTool;
 use App\Mcp\Tools\BotCommandTool;
 use App\Mcp\Tools\NewsEditTool;
 use App\Mcp\Tools\NewsReadTool;
@@ -62,7 +61,7 @@ class BigCatsServer extends Server
         button or admin action on one item (approve, publish, decline, clean, translate, analyze and the rest) or
         set its title, tags or image; news_clean is the Clean button for several ids, with a dry run first;
         news_list, photo_list and news_edit are the admin's lists and news form; bot_command runs the bot's
-        commands; admin_stats is the dashboard; bluesky_post is the /bluesky endpoint. A button works only where the
+        commands; admin_stats is the dashboard. A button works only where the
         user could press it (the bot's review keyboard, the admin's buttons for the item's status). Except news_clean,
         these act right away, as the button does: use them when the user tells you to.
 
@@ -94,7 +93,6 @@ class BigCatsServer extends Server
         PhotoListTool::class,
         BotCommandTool::class,
         AdminStatsTool::class,
-        BlueskyPostTool::class,
         QueueJobsTool::class,
         LogsTool::class,
         ArtisanTool::class,
