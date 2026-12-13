@@ -56,11 +56,12 @@ class NewsActionTool extends BigCatsTool
             return Response::error("news {$news->id} (status {$news->status->value}): no $action button in this state");
         }
 
+        $post = $news->message_id;
         $extra = [];
         switch ($action) {
             case 'delete_record':
                 $news->delete();
-                $this->note("news #{$news->id} deleted");
+                $this->note("news #{$news->id} deleted", $post);
 
                 return $this->json(['id' => $news->id, 'action' => $action, 'deleted' => true]);
             case 'restore':
@@ -104,7 +105,7 @@ class NewsActionTool extends BigCatsTool
 
         $news->refresh();
         if ($action !== 'analysis') {
-            $this->note("news #{$news->id} $action");
+            $this->note("news #{$news->id} $action", $news->message_id ?: $post);
         }
 
         return $this->json([

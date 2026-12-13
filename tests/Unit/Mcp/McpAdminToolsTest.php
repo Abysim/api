@@ -123,8 +123,10 @@ class McpAdminToolsTest extends TestCase
 
     public function test_news_restore_and_delete_record(): void
     {
-        $this->notes->shouldReceive('applied')->twice();
-        DB::table('news')->insert([['id' => 1, 'status' => 4], ['id' => 2, 'status' => 4]]);
+        $this->notes->shouldReceive('applied')->once()->with('news_action', null, ['news #1 restore']);
+        // The deleted item's note still names its review post, read before the delete.
+        $this->notes->shouldReceive('item')->once()->with('news_action', 'news #2 deleted', 88);
+        DB::table('news')->insert([['id' => 1, 'status' => 4, 'message_id' => null], ['id' => 2, 'status' => 4, 'message_id' => 88]]);
         $controller = Mockery::mock(NewsController::class);
         $this->app->instance(NewsController::class, $controller);
         $controller->shouldReceive('restore')->once()->andReturn('queued');
@@ -136,7 +138,9 @@ class McpAdminToolsTest extends TestCase
 
     public function test_photo_actions(): void
     {
-        $this->notes->shouldReceive('applied')->times(5);
+        // Photo 5 has a review post: its note replies to it. Photo 6 has none: plain notes.
+        $this->notes->shouldReceive('item')->once()->with('photo_action', 'photo #5 approve', 77);
+        $this->notes->shouldReceive('applied')->times(4)->with('photo_action', null, Mockery::type('array'));
         DB::table('flickr_photos')->insert([
             ['id' => 5, 'title' => 'Lion', 'publish_title' => 'Лев', 'tags' => '["lion"]', 'description' => 'd', 'message_id' => 77],
             ['id' => 6, 'title' => 'Lion', 'publish_title' => 'Лев у траві', 'tags' => '["lion"]', 'description' => 'd', 'message_id' => null],

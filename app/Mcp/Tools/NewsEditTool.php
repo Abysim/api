@@ -72,7 +72,7 @@ class NewsEditTool extends BigCatsTool
         }
         $news->save();
         $news->refresh();
-        $this->note(($news->wasRecentlyCreated ? 'created' : 'edited') . " news #{$news->id}: " . implode(', ', array_keys($v)));
+        $this->note(($news->wasRecentlyCreated ? 'created' : 'edited') . " news #{$news->id}: " . implode(', ', array_keys($v)), $news->message_id);
 
         return $this->json(NewsReadTool::record($news));
     }

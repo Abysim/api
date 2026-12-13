@@ -2,6 +2,7 @@
 
 namespace App\Mcp\Tools;
 
+use App\Mcp\McpNotifier;
 use App\Enums\NewsStatus;
 use App\Services\News\NewsFilterService;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
@@ -38,7 +39,7 @@ class NewsApplyTool extends BigCatsTool
         set_time_limit(300);
 
         $result = $service->apply($v['run'], array_intersect_key($v, array_flip(['decisions', 'kept'])), (bool) ($v['apply'] ?? false));
-        $this->notify($result, $v['run']);
+        $this->notify($result, $v['run'], McpNotifier::NEWS);
 
         return $this->json($result);
     }

@@ -2,6 +2,7 @@
 
 namespace App\Mcp\Tools;
 
+use App\Mcp\McpNotifier;
 use App\Services\Flickr\PhotoFilterInput;
 use App\Services\Flickr\PhotoFilterService;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
@@ -21,7 +22,7 @@ class PhotoUndoTool extends BigCatsTool
         $v = PhotoFilterInput::undo($this->input($request));
         set_time_limit(300);
         $result = $service->undo($v['run'], $v['ids'], $v['apply']);
-        $result === null || $this->notify($result, $v['run']);
+        $result === null || $this->notify($result, $v['run'], McpNotifier::PHOTO);
 
         return $result === null ? Response::error("no run file {$v['run']}") : $this->json($result);
     }

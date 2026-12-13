@@ -31,18 +31,28 @@ abstract class BigCatsTool extends Tool
         return array_filter($clean($request->all()), fn ($v) => $v !== null);
     }
 
-    /** A Telegram note after a write that changed something (result ['applied' => true, 'lines' => [...]]). */
-    protected function notify(array $result, string $run): void
+    /**
+     * A Telegram note after a write that changed something (result ['applied' => true, 'lines' => [...]]).
+     * $kind (McpNotifier::PHOTO or ::NEWS) makes the lines about one item reply to its review post.
+     */
+    protected function notify(array $result, string $run, ?string $kind = null): void
     {
         if (!empty($result['applied'])) {
-            app(McpNotifier::class)->applied($this->name(), $run, $result['lines'] ?? []);
+            app(McpNotifier::class)->applied($this->name(), $run, $result['lines'] ?? [], $kind);
         }
     }
 
-    /** A Telegram note after an immediate write (a button press, an admin edit). */
-    protected function note(string $line): void
+    /**
+     * A Telegram note after an immediate write (a button press, an admin edit). $replyTo is the message_id of the
+     * item's review post: the note replies to it.
+     */
+    protected function note(string $line, ?int $replyTo = null): void
     {
-        app(McpNotifier::class)->applied($this->name(), null, [$line]);
+        if ($replyTo) {
+            app(McpNotifier::class)->item($this->name(), $line, $replyTo);
+        } else {
+            app(McpNotifier::class)->applied($this->name(), null, [$line]);
+        }
     }
 
     /** Response::json() escapes non-ASCII, which triples Ukrainian text. */

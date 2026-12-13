@@ -117,7 +117,7 @@ class McpToolsTest extends TestCase
         $filter->shouldReceive('clearOld')->once()->with(7, 'r1', false)->andReturn(['applied' => false, 'lines' => ['older than 7 days'], 'ids' => [5]]);
         $filter->shouldReceive('clearOld')->once()->with(10, 'r1', true)->andReturn(['applied' => true, 'lines' => ['updated: 1'], 'ids' => [5]]);
         $notes = Mockery::mock(\App\Mcp\McpNotifier::class);
-        $notes->shouldReceive('applied')->once()->with('news_clear_old', 'r1', ['updated: 1']);
+        $notes->shouldReceive('applied')->once()->with('news_clear_old', 'r1', ['updated: 1'], \App\Mcp\McpNotifier::NEWS);
         $this->app->instance(\App\Mcp\McpNotifier::class, $notes);
         $filter->shouldReceive('undo')->once()->with('r1', [3], false)->andReturn(null);
         $filter->shouldReceive('followup')->once()->with(null)->andReturn("run r1\n");

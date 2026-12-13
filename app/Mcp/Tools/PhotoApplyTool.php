@@ -2,6 +2,7 @@
 
 namespace App\Mcp\Tools;
 
+use App\Mcp\McpNotifier;
 use App\Services\Flickr\InvalidPhotoInput;
 use App\Services\Flickr\PhotoFilterInput;
 use App\Services\Flickr\PhotoFilterService;
@@ -27,7 +28,7 @@ class PhotoApplyTool extends BigCatsTool
         set_time_limit(300);
 
         $result = $service->apply($v['run'], $v['payload'], $v['apply']);
-        $this->notify($result, $v['run']);
+        $this->notify($result, $v['run'], McpNotifier::PHOTO);
 
         return $this->json($result);
     }
