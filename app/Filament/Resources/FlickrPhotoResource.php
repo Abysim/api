@@ -103,10 +103,12 @@ class FlickrPhotoResource extends Resource
                 Tables\Columns\TextColumn::make('owner_username')
                     ->label('Author')
                     ->searchable()
+                    ->sortable()
                     ->copyable()
                     ->copyMessage('Copied!'),
                 Tables\Columns\TextColumn::make('status')
                     ->badge()
+                    ->sortable()
                     ->color(fn (FlickrPhotoStatus $state): string => match ($state) {
                         FlickrPhotoStatus::CREATED => 'info',
                         FlickrPhotoStatus::PENDING_REVIEW => 'warning',
@@ -115,9 +117,21 @@ class FlickrPhotoResource extends Resource
                         default => 'danger',
                     })
                     ->toggleable(isToggledHiddenByDefault: true),
+                // Visible by default so its header can be clicked to sort oldest first.
                 Tables\Columns\TextColumn::make('created_at')
+                    ->label('Added')
                     ->dateTime('d.m.Y H:i')
                     ->sortable()
+                    ->toggleable(),
+                Tables\Columns\TextColumn::make('posted_at')
+                    ->label('On Flickr')
+                    ->dateTime('d.m.Y H:i')
+                    ->sortable()
+                    ->toggleable(isToggledHiddenByDefault: true),
+                Tables\Columns\TextColumn::make('id')
+                    ->label('Flickr ID')
+                    ->sortable()
+                    ->copyable()
                     ->toggleable(isToggledHiddenByDefault: true),
                 Tables\Columns\ViewColumn::make('review_actions')
                     ->label('')
@@ -125,6 +139,8 @@ class FlickrPhotoResource extends Resource
                     ->view('filament.tables.columns.flickr-review-actions'),
             ])
             ->defaultSort('created_at', 'desc')
+            // Keep the chosen sort across page loads (e.g. oldest first for a long review queue).
+            ->persistSortInSession()
             ->paginationPageOptions([10, 25, 50, 100])
             ->filters([
                 Tables\Filters\SelectFilter::make('status')
