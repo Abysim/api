@@ -25,6 +25,15 @@ Telegram reply tool.
 `date -u +%Y-%m-%d-%H%M` once and use that literal value as `<run>` in every step. `<tmp>` is the session
 scratchpad.
 
+## Over the Big Cats connector
+When the session has the Big Cats MCP connector (tools `news_*`), use it instead of `run-remote.sh` (no SSH, e.g.
+on claude.ai or in a cloud session); it writes the same run files. Step 0 → `news_followup`. Step 1 →
+`news_clear_old` with `run` (counts and ids), then again with `apply: true`. Step 2 → `news_queue`: the sheet comes
+page by page; read every page, passing the header's next `after_id`, until it says none. One item in full →
+`news_item`. Steps 4–5 → `news_apply` with `run`, `decisions` and `kept` as arguments: a dry run, then again with
+`apply: true`; at most 20 decisions per call, so split bigger ones on the same `run`. Undo → `news_undo` with `run`
+and up to 10 `ids`, dry run first. Each call with `apply: true` sends the user a Telegram note.
+
 ## Steps
 0. **Follow-up**: `remote followup.php`. Only its groups "kept, user rejected" and "declined by the skill,
    reversed by user" show where criteria.md and the user disagreed; the other groups are agreements, or changes

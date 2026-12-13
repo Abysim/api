@@ -99,4 +99,9 @@ return [
     'photo_filter' => [
         'token' => env('PHOTO_FILTER_API_TOKEN'),
     ],
+
+    'mcp' => [
+        // Bearer token for /mcp, sent by the MCP gateway on bot.abysim.com (which does the claude.ai OAuth).
+        'token' => env('MCP_API_TOKEN'),
+    ],
 ];
