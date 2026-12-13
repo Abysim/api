@@ -27,3 +27,4 @@ yarn-error.log
 !.claude/skills/
 !.claude/agents/
 .omc
+/error_log
