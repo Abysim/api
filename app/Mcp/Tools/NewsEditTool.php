@@ -24,7 +24,7 @@ class NewsEditTool extends BigCatsTool
         'publish_content' => 'nullable|string',
         'date' => 'sometimes|required|date',
         'publish_tags' => 'nullable|string|max:255',
-        'media' => 'nullable|string|max:1024',
+        'media' => ['nullable', 'string', 'max:1024', 'not_regex:/<(secret|token)>/'],
         'source' => 'nullable|string|max:255',
         'link' => 'nullable|string|max:1024',
         'is_auto' => 'boolean',

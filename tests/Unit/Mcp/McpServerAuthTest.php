@@ -29,6 +29,17 @@ class McpServerAuthTest extends TestCase
         }
     }
 
+    public function test_bad_tokens_are_throttled_before_they_are_logged(): void
+    {
+        \Illuminate\Support\Facades\Log::spy();
+        for ($i = 0; $i < 120; $i++) {
+            $this->rpc('initialize', [], 'wrong');
+        }
+
+        $this->rpc('initialize', [], 'wrong')->assertStatus(429);
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('warning')->times(120);
+    }
+
     public function test_unset_server_token_refuses_everyone(): void
     {
         config(['services.mcp.token' => null]);

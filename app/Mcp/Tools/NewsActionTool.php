@@ -44,7 +44,7 @@ class NewsActionTool extends BigCatsTool
         $v = Validator::validate($this->input($request), [
             'id' => 'required|integer|min:1',
             'action' => ['required', Rule::in(self::ACTIONS)],
-            'value' => ['required_if:action,title,tags,image', 'string', 'max:' . (($request->get('action') === 'image') ? 1024 : 255)],
+            'value' => ['required_if:action,title,tags,image', 'string', 'max:' . (($request->get('action') === 'image') ? 1024 : 255), 'not_regex:/<(secret|token)>/'],
         ]);
         $news = News::find($v['id']);
         if ($news === null) {

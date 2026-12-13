@@ -110,7 +110,7 @@ class McpAdminToolsTest extends TestCase
             ->assertSee('"publish_title":"Новий"')->assertSee('"is_deepest":true')->assertSee('"status":3');
         BigCatsServer::tool(NewsEditTool::class, ['id' => 1])->assertHasErrors(['no field to change']);
         BigCatsServer::tool(NewsEditTool::class, ['id' => 1, 'analysis' => ' '])->assertSee('"analysis":null')
-            ->assertSee('api.telegram.org/file/bot<token>/photos/x.jpg')->assertDontSee('123:ABC');
+            ->assertSee('api.telegram.org/file/bot<secret>/photos/x.jpg')->assertDontSee('123:ABC');
         BigCatsServer::tool(NewsEditTool::class, ['id' => 1, 'date' => ''])->assertHasErrors();
         BigCatsServer::tool(NewsEditTool::class, ['publish_title' => 'Стаття', 'publish_content' => 'Текст'])->assertHasErrors();
         BigCatsServer::tool(NewsEditTool::class, ['publish_title' => 'Стаття', 'publish_content' => 'Текст', 'external_id' => 'x1',
@@ -211,7 +211,7 @@ class McpAdminToolsTest extends TestCase
         DB::table('failed_jobs')->insert(['uuid' => '0b3a1f5e-8c1d-4c55-9a8f-2f4d7b1e6a90', 'payload' => $payload, 'exception' => "RuntimeException: boom\n#0 trace"]);
 
         BigCatsServer::tool(QueueJobsTool::class, ['action' => 'list'])->assertSee('"item_id":42')->assertSee('TranslateNewsJob');
-        BigCatsServer::tool(QueueJobsTool::class, ['action' => 'failed'])->assertSee('"error":"RuntimeException: boom"');
+        BigCatsServer::tool(QueueJobsTool::class, ['action' => 'failed'])->assertSee('"untrusted_error":"RuntimeException: boom"');
         BigCatsServer::tool(QueueJobsTool::class, ['action' => 'delete', 'id' => 3])->assertSee('job 3 deleted');
         BigCatsServer::tool(QueueJobsTool::class, ['action' => 'retry', 'uuid' => 'all'])->assertHasErrors();
     }
@@ -229,7 +229,8 @@ class McpAdminToolsTest extends TestCase
 
         BigCatsServer::tool(LogsTool::class, [])->assertSee('"file":"laravel-2026-12-12.log"');
         BigCatsServer::tool(LogsTool::class, ['file' => 'laravel-2026-12-12.log', 'lines' => 2])
-            ->assertSee('"secret":"<secret>"')->assertSee('bot<token>/x.jpg')->assertDontSee('Updating news')->assertDontSee('s3cr3t');
+            ->assertSee('"untrusted_log_text":')->assertSee('\\"secret\\":\\"<secret>\\"')->assertSee('bot<secret>/x.jpg')
+            ->assertDontSee('Updating news')->assertDontSee('s3cr3t');
         BigCatsServer::tool(LogsTool::class, ['file' => 'laravel-2026-12-12.log', 'grep' => 'Updating'])->assertSee('Updating news');
         BigCatsServer::tool(LogsTool::class, ['file' => '../.env'])->assertHasErrors();
         array_map('unlink', glob("$dir/logs/*"));
@@ -251,6 +252,50 @@ class McpAdminToolsTest extends TestCase
         rmdir("$dir/app/mcp-artisan");
         rmdir("$dir/app");
         rmdir($dir);
+    }
+
+    public function test_artisan_stops_a_run_and_refuses_a_second_live_one(): void
+    {
+        $dir = sys_get_temp_dir() . '/mcp-artisan-' . bin2hex(random_bytes(4));
+        $this->app->useStoragePath($dir);
+        @mkdir("$dir/app/mcp-artisan", 0777, true);
+        $run = '20261212-100000-abcdef';
+        // Stands in for a running `php artisan news`: "artisan" is in its command line.
+        $proc = proc_open([PHP_BINARY, '-r', 'sleep(30);', 'artisan'], [], $pipes);
+        file_put_contents("$dir/app/mcp-artisan/$run.log", "Loading\n");
+        file_put_contents("$dir/app/mcp-artisan/$run.pid", (string) proc_get_status($proc)['pid']);
+        file_put_contents("$dir/app/mcp-artisan/$run.cmd", 'news');
+        $this->notes->shouldReceive('applied')->once();
+
+        BigCatsServer::tool(ArtisanTool::class, ['output' => $run])->assertSee('"running":true')->assertSee('"untrusted_output":"Loading');
+        BigCatsServer::tool(ArtisanTool::class, ['command' => 'news'])->assertHasErrors(["news is still running as run $run: read its output, or stop it first"]);
+        BigCatsServer::tool(ArtisanTool::class, ['stop' => $run])->assertSee("run $run stopped");
+        for ($i = 0; $i < 50 && proc_get_status($proc)['running']; $i++) {
+            usleep(100000);
+        }
+        BigCatsServer::tool(ArtisanTool::class, ['output' => $run])->assertSee('"running":false');
+        BigCatsServer::tool(ArtisanTool::class, ['stop' => $run])->assertSee("run $run is not running");
+        proc_close($proc);
+        array_map('unlink', glob("$dir/app/mcp-artisan/*"));
+        rmdir("$dir/app/mcp-artisan");
+        rmdir("$dir/app");
+        rmdir($dir);
+    }
+
+    public function test_secrets_are_replaced_and_never_written_back(): void
+    {
+        config(['scraper.scraper_key' => 'sk_live_ABCDEF123456']);
+        \App\Mcp\Secrets::forget();
+        $line = 'GET https://api.scraperapi.com/?url=x&k=sk_live_ABCDEF123456 failed; '
+            . 'https:\\/\\/api.telegram.org\\/bot7123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw\\/getMe';
+
+        $this->assertSame('GET https://api.scraperapi.com/?url=x&k=<secret> failed; https:\\/\\/api.telegram.org\\/bot<secret>\\/getMe', \App\Mcp\Secrets::scrub($line));
+        $this->assertSame('u=<secret>', \App\Mcp\Secrets::scrub('u=' . rawurlencode('sk_live_ABCDEF123456')));
+        DB::table('news')->insert(['id' => 5, 'status' => 3, 'media' => 'https://x/a.jpg']);
+        BigCatsServer::tool(NewsActionTool::class, ['id' => 5, 'action' => 'image', 'value' => 'https://api.telegram.org/file/bot<secret>/p.jpg'])->assertHasErrors(['The value field format is invalid.']);
+        BigCatsServer::tool(NewsEditTool::class, ['id' => 5, 'media' => 'https://api.telegram.org/file/bot<token>/p.jpg'])->assertHasErrors(['The media field format is invalid.']);
+        $this->assertSame('https://x/a.jpg', DB::table('news')->where('id', 5)->value('media'));
+        \App\Mcp\Secrets::forget();
     }
 
     public function test_bot_commands(): void
