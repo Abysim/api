@@ -2,6 +2,7 @@
 
 namespace App\Mcp;
 
+use App\Enums\FlickrPhotoStatus;
 use App\Models\FlickrPhoto;
 use App\Models\News;
 use Illuminate\Support\Facades\Log;
@@ -23,25 +24,44 @@ class McpNotifier
 
     private const MAX_LENGTH = 3500;
 
+    /** The longest wait, in seconds, when Telegram asks to slow down, before the one retry. */
+    private const MAX_WAIT = 40;
+
+    /** True after a send that Telegram refused for its flood limit (HTTP 429). */
+    private bool $flooded = false;
+
     /**
      * A run's lines. With $kind, the lines that start with "#<id>" are grouped per item, and each item that still has
-     * a review post gets its own note replying to that post; the other lines go into one note, as before.
+     * a review post gets its own note replying to that post; the other lines go into one note, in their order.
      */
     public function applied(string $tool, ?string $run, array $lines, ?string $kind = null): void
     {
         $header = "MCP $tool" . ($run === null ? '' : ", run $run") . ':';
         $rest = $lines;
         if ($kind !== null) {
-            [$perItem, $rest] = $this->splitByItem($lines);
+            $perItem = [];
+            foreach ($lines as $line) {
+                ($id = $this->itemId($line)) === null || $perItem[$id][] = $line;
+            }
             $posts = $this->reviewPosts($kind, array_keys($perItem));
+            $replied = [];
             foreach ($perItem as $id => $itemLines) {
-                if (isset($posts[$id])) {
-                    $this->send($tool, $run, $header . "\n" . implode("\n", $itemLines), $posts[$id]);
-                } else {
-                    array_push($rest, ...$itemLines);
+                if (!isset($posts[$id])) {
+                    continue;
+                }
+                if ($this->send($tool, $run, $header . "\n" . implode("\n", $itemLines), $posts[$id], false)) {
+                    $replied[$id] = true;
+                } elseif ($this->flooded) {
+                    // Too many notes in a row for Telegram: the lines not sent yet go into the one note below.
+                    break;
                 }
             }
-            if ($rest === [] && $perItem !== []) {
+            $rest = array_values(array_filter($lines, function ($line) use ($replied) {
+                $id = $this->itemId($line);
+
+                return $id === null || !isset($replied[$id]);
+            }));
+            if ($rest === [] && $replied !== []) {
                 return;
             }
         }
@@ -54,20 +74,10 @@ class McpNotifier
         $this->send($tool, null, "MCP $tool:\n$line", $replyTo ?: null);
     }
 
-    /** @return array{0: array<int, string[]>, 1: string[]} lines per item id, and the lines that name no item */
-    private function splitByItem(array $lines): array
+    /** The item a run line is about: lines start with "#<id>". */
+    private function itemId(mixed $line): ?int
     {
-        $perItem = [];
-        $rest = [];
-        foreach ($lines as $line) {
-            if (preg_match('/^#(\d+)\b/', (string) $line, $m)) {
-                $perItem[(int) $m[1]][] = $line;
-            } else {
-                $rest[] = $line;
-            }
-        }
-
-        return [$perItem, $rest];
+        return preg_match('/^#(\d+)\b/', (string) $line, $m) ? (int) $m[1] : null;
     }
 
     /** @return array<int, int> item id => message_id of its review post, for the items that have one */
@@ -77,10 +87,13 @@ class McpNotifier
             return [];
         }
         try {
-            $model = $kind === self::PHOTO ? FlickrPhoto::class : News::class;
+            // A rejected photo keeps its message_id, but its post was deleted (FlickrPhotoController::delete()).
+            $query = $kind === self::PHOTO
+                ? FlickrPhoto::whereNotIn('status', array_map(fn ($status) => $status->value, FlickrPhotoStatus::rejectedCases()))
+                : News::query();
 
             return array_map('intval', array_filter(
-                $model::whereIn('id', $ids)->whereNotNull('message_id')->pluck('message_id', 'id')->all()
+                $query->whereIn('id', $ids)->whereNotNull('message_id')->pluck('message_id', 'id')->all()
             ));
         } catch (Throwable $e) {
             Log::warning("MCP note: review posts not read ($kind): {$e->getMessage()}");
@@ -89,7 +102,11 @@ class McpNotifier
         }
     }
 
-    private function send(string $tool, ?string $run, string $text, ?int $replyTo = null): void
+    /**
+     * Sends one note; false when it did not go out. When Telegram asks to slow down and $waitOnFlood is set, waits as
+     * long as it says (at most MAX_WAIT) and tries once more.
+     */
+    private function send(string $tool, ?string $run, string $text, ?int $replyTo = null, bool $waitOnFlood = true): bool
     {
         if (mb_strlen($text) > self::MAX_LENGTH) {
             $text = mb_substr($text, 0, self::MAX_LENGTH) . "\n…";
@@ -104,14 +121,39 @@ class McpNotifier
             $params['reply_to_message_id'] = $replyTo;
             $params['allow_sending_without_reply'] = true;
         }
+        $this->flooded = false;
         try {
             $response = $this->sendMessage($params);
+            if ($waitOnFlood && ($seconds = $this->retryAfter($response)) !== null) {
+                $this->wait(min($seconds, self::MAX_WAIT));
+                $response = $this->sendMessage($params);
+            }
+            $this->flooded = $this->retryAfter($response) !== null;
             if (!$response->isOk()) {
                 Log::warning("MCP note not sent ($tool, $run): {$response->getDescription()}");
             }
+
+            return $response->isOk();
         } catch (Throwable $e) {
             Log::warning("MCP note not sent ($tool, $run): {$e->getMessage()}");
+
+            return false;
         }
+    }
+
+    /** The seconds Telegram asks to wait when the chat's flood limit is hit (HTTP 429), else null. */
+    private function retryAfter(ServerResponse $response): ?int
+    {
+        if ($response->isOk() || (int) $response->getErrorCode() !== 429) {
+            return null;
+        }
+
+        return max(1, (int) ($response->getProperty('parameters')['retry_after'] ?? 1));
+    }
+
+    protected function wait(int $seconds): void
+    {
+        sleep($seconds);
     }
 
     protected function sendMessage(array $params): ServerResponse
