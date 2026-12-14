@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Mcp\McpNotifier;
 use App\Services\Deploy\Deployer;
 use Illuminate\Console\Command;
+use Throwable;
 
 class DeployCommand extends Command
 {
@@ -31,7 +32,12 @@ class DeployCommand extends Command
             if (!empty($summary['failed_step'])) {
                 $line .= " (failed at {$summary['failed_step']})";
             }
-            app(McpNotifier::class)->applied('deploy', $run, [$line, ...array_slice($summary['blocked'] ?? [], 0, 10)]);
+            try {
+                app(McpNotifier::class)->applied('deploy', $run, [$line, ...array_slice($summary['blocked'] ?? [], 0, 10)]);
+            } catch (Throwable $e) {
+                // The deploy replaced the code under this running command; the note's classes load only now.
+                $this->line('Telegram note not sent: ' . $e->getMessage());
+            }
         }
 
         return in_array($summary['result'], ['deployed', 'up_to_date', 'dry_run'], true) ? 0 : 1;

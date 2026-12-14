@@ -11,7 +11,7 @@ use Illuminate\Validation\Rule;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
 use Laravel\Mcp\Server\Tools\Annotations\IsDestructive;
-use RuntimeException;
+use Throwable;
 
 #[IsDestructive]
 class DeployTool extends BigCatsTool
@@ -50,7 +50,7 @@ class DeployTool extends BigCatsTool
         if (($v['action'] ?? 'status') === 'status') {
             try {
                 return $this->json($deployer->plan() + ['last' => $deployer->last()]);
-            } catch (RuntimeException $e) {
+            } catch (Throwable $e) {
                 return Response::error(Secrets::scrub($e->getMessage()));
             }
         }

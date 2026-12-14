@@ -179,11 +179,39 @@ class DeployerTest extends TestCase
         $this->assertFalse($plan['up_to_date']);
         $this->assertSame(['M app.php'], $plan['files']);
         $this->assertStringContainsString('feat: v2', $plan['latest']);
+        $this->assertSame([$before, $this->headOf($this->dev)], [$plan['deployed_sha'], $plan['latest_sha']]);
 
         $this->assertSame('dry_run', $this->deployer()->deploy(true)['result']);
         $this->assertSame($before, $this->headOf($this->server));
         $this->assertSame("v1\n", file_get_contents("$this->server/app.php"));
         $this->assertNull($this->deployer()->last());
+    }
+
+    public function test_a_commit_fetched_while_the_deploy_runs_waits_for_the_next_deploy(): void
+    {
+        $this->write('app.php', "v2\n");
+        $this->commit('feat: v2');
+        $planned = $this->headOf($this->dev);
+        $moved = false;
+
+        $summary = $this->deployer()->deploy(false, false, function (string $line) use (&$moved) {
+            if (!$moved && str_contains($line, 'commit(s):')) {
+                $moved = true;
+                // master moves on while the deploy runs, and a status call (it fetches too) brings the commit in.
+                $this->write('composer.lock', "{\"packages\":[]}\n");
+                $this->commit('chore: deps');
+                $this->deployer()->plan();
+            }
+        });
+
+        $this->assertTrue($moved);
+        $this->assertSame('deployed', $summary['result']);
+        $this->assertSame($planned, $this->headOf($this->server));
+        $this->assertFileDoesNotExist("$this->server/composer.calls");
+
+        $this->assertSame('deployed', $this->deployer()->deploy()['result']);
+        $this->assertSame($this->headOf($this->dev), $this->headOf($this->server));
+        $this->assertStringStartsWith('install --no-dev', file_get_contents("$this->server/composer.calls"));
     }
 
     public function test_up_to_date_reports_local_edits_without_blocking(): void
@@ -268,6 +296,20 @@ class DeployerTest extends TestCase
 
         $this->artisan('deploy', ['--run' => '20261213-100000-abcdef'])->assertExitCode(0);
         $this->artisan('deploy', ['--status' => true])->assertExitCode(0);
+    }
+
+    public function test_a_note_that_fails_after_the_update_does_not_fail_the_command(): void
+    {
+        $this->app->instance(Deployer::class, $this->deployer());
+        $notes = Mockery::mock(McpNotifier::class);
+        // What a deploy that changed the notifier's code can do to the command still running the old code.
+        $notes->shouldReceive('applied')->once()->andThrow(new \Error('Class "App\\Mcp\\Gone" not found'));
+        $this->app->instance(McpNotifier::class, $notes);
+        $this->write('app.php', "v2\n");
+        $this->commit('feat: v2');
+
+        $this->artisan('deploy', ['--run' => '20261213-100000-abcdef'])->expectsOutputToContain('Telegram note not sent')->assertExitCode(0);
+        $this->assertSame('deployed', $this->deployer()->last()['result']);
     }
 
     private function write(string $path, string $content): void

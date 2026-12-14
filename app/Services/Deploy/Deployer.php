@@ -83,6 +83,8 @@ class Deployer
             'branch' => $branch,
             'deployed' => $this->commit($head),
             'latest' => $this->commit($target),
+            'deployed_sha' => $head,
+            'latest_sha' => $target,
             'up_to_date' => $head === $target,
             'commits' => [],
             'files' => [],
@@ -173,8 +175,12 @@ class Deployer
                 return $this->finish($summary + ['result' => 'dry_run']);
             }
 
-            $target = $this->git(['rev-parse', "refs/remotes/origin/{$plan['branch']}"]);
-            $head = $this->git(['rev-parse', 'HEAD']);
+            // The commits the plan was made for, not the branch as it is now: a status call fetches too, and a commit
+            // it brings in meanwhile was not checked (composer.lock, local changes).
+            $head = $plan['deployed_sha'];
+            $target = $plan['latest_sha'];
+            // Loads the logger before the code under this process changes.
+            Log::info("deploy: updating {$plan['deployed']} -> {$plan['latest']}");
             $step = 'git';
             if ($plan['local_changes'] === []) {
                 // git itself refuses if anything changed since the plan.
@@ -183,7 +189,7 @@ class Deployer
                 // Every local change already holds the branch's content (checked again right now), so a hard
                 // reset to the branch changes no file's content. Untracked files outside the update stay.
                 $now = $this->localChanges($head, $target);
-                if (in_array(self::DIFFERS, $now, true) || in_array(self::UNTRACKED_DIFFERS, $now, true)) {
+                if ($this->git(['rev-parse', 'HEAD']) !== $head || in_array(self::DIFFERS, $now, true) || in_array(self::UNTRACKED_DIFFERS, $now, true)) {
                     $this->say('Deploy refused: files on the server changed during the deploy.');
 
                     return $this->finish($summary + ['result' => 'refused', 'local_changes' => $now]);
