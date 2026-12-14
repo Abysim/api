@@ -121,4 +121,27 @@ class FlickrPhotoDuplicateHighlightTest extends TestCase
         $this->assertStringContainsString('fi-ta-text-input', $stack->firstElementChild->getAttribute('class'));
         $this->assertStringContainsString('flex', $stack->parentNode->getAttribute('class'), 'stack sits directly in the flex cell wrapper');
     }
+
+    public function test_sorting_breaks_ties_by_id_and_is_kept_in_the_session(): void
+    {
+        // Same author and the same created_at, as photos from one fetch have.
+        foreach ([333, 111, 222] as $id) {
+            $this->makePhoto($id, 'Лев', '#лев');
+        }
+        FlickrPhoto::query()->update(['created_at' => '2026-12-13 10:00:00']);
+        $finder = Mockery::mock(FlickrPhotoDuplicateFinder::class)->makePartial();
+        $finder->shouldReceive('findForIds')->andReturn([]);
+        $this->app->instance(FlickrPhotoDuplicateFinder::class, $finder);
+
+        $list = Livewire::test(ListFlickrPhotos::class);
+        $sql = fn () => $list->instance()->getFilteredSortedTableQuery()->toSql();
+
+        $this->assertStringEndsWith('order by "created_at" desc, "flickr_photos"."id" asc', $sql());
+        $list->sortTable('owner_username');
+        $this->assertStringEndsWith('order by "owner_username" asc, "flickr_photos"."id" asc', $sql());
+        $list->assertCanSeeTableRecords(FlickrPhoto::whereIn('id', [111, 222, 333])->orderBy('id')->get(), inOrder: true);
+
+        // A new page load in the same session opens with the sort that was chosen.
+        $this->assertStringEndsWith('order by "owner_username" asc, "flickr_photos"."id" asc', Livewire::test(ListFlickrPhotos::class)->instance()->getFilteredSortedTableQuery()->toSql());
+    }
 }

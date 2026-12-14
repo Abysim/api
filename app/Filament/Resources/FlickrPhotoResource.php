@@ -139,6 +139,9 @@ class FlickrPhotoResource extends Resource
                     ->view('filament.tables.columns.flickr-review-actions'),
             ])
             ->defaultSort('created_at', 'desc')
+            // Photos added in one fetch share created_at, and status or author repeat: the id breaks the tie, so rows
+            // keep their order between pages and after each approve/decline.
+            ->defaultKeySort()
             // Keep the chosen sort across page loads (e.g. oldest first for a long review queue).
             ->persistSortInSession()
             ->paginationPageOptions([10, 25, 50, 100])
