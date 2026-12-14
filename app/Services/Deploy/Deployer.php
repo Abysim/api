@@ -114,13 +114,7 @@ class Deployer
         }
 
         $plan['local_changes'] = $this->localChanges($head, $target);
-        foreach ($plan['local_changes'] as $path => $state) {
-            if ($state === self::DIFFERS) {
-                $plan['blocked'][] = "$path was changed on the server and differs from $branch";
-            } elseif ($state === self::UNTRACKED_DIFFERS) {
-                $plan['blocked'][] = "$path is an untracked file on the server where $branch adds a different file";
-            }
-        }
+        array_push($plan['blocked'], ...$this->blockers($plan['local_changes'], $branch));
         if ($plan['up_to_date']) {
             // Nothing to deploy: local edits are reported, they block nothing.
             $plan['blocked'] = [];
@@ -190,14 +184,17 @@ class Deployer
                 // reset to the branch changes no file's content. Untracked files outside the update stay.
                 $now = $this->localChanges($head, $target);
                 if ($this->git(['rev-parse', 'HEAD']) !== $head || in_array(self::DIFFERS, $now, true) || in_array(self::UNTRACKED_DIFFERS, $now, true)) {
+                    $blocked = $this->blockers($now, $plan['branch']) ?: ['the checkout moved to another commit'];
                     $this->say('Deploy refused: files on the server changed during the deploy.');
+                    array_map(fn ($b) => $this->say("- $b"), $blocked);
 
-                    return $this->finish($summary + ['result' => 'refused', 'local_changes' => $now]);
+                    return $this->finish(['result' => 'refused', 'local_changes' => $now, 'blocked' => $blocked] + $summary);
                 }
                 $this->git(['reset', '--hard', '--quiet', $target]);
             }
             $this->say('Code updated to ' . $this->commit($this->git(['rev-parse', 'HEAD'])) . '.');
 
+            $migrated = false;
             try {
                 if ($plan['composer_install']) {
                     $step = 'composer install';
@@ -208,6 +205,7 @@ class Deployer
                     $step = 'migrate';
                     $this->say('php artisan migrate --force ...');
                     $this->run([$this->php(), "$this->root/artisan", 'migrate', '--force'], 300);
+                    $migrated = true;
                 } elseif ($plan['new_migrations']) {
                     $this->say('New migrations were not run: ' . implode(', ', $plan['new_migrations']) . '.');
                 }
@@ -218,11 +216,11 @@ class Deployer
                 $this->say("Failed at $step: " . $e->getMessage());
                 $this->say("The code is at the new commit; the previous one was {$plan['deployed']}.");
 
-                return $this->finish($summary + ['result' => 'failed', 'failed_step' => $step, 'migrated' => false]);
+                return $this->finish($summary + ['result' => 'failed', 'failed_step' => $step, 'migrated' => $migrated]);
             }
             $this->say('Deployed. Queue workers take the new code within about a minute.');
 
-            return $this->finish($summary + ['result' => 'deployed', 'migrated' => $migrate]);
+            return $this->finish($summary + ['result' => 'deployed', 'migrated' => $migrated]);
         } catch (RuntimeException $e) {
             $this->say('Failed: ' . $e->getMessage());
 
@@ -250,14 +248,38 @@ class Deployer
         }
         if ($head !== $target) {
             foreach ($this->nameStatus($head, $target) as [$st, $path]) {
-                if ($st === 'A' && !isset($changes[$path]) && (file_exists("$this->root/$path") || is_link("$this->root/$path"))) {
+                if ($st !== 'A') {
+                    continue;
+                }
+                if (!isset($changes[$path]) && (file_exists("$this->root/$path") || is_link("$this->root/$path"))) {
                     $changes[$path] = $this->blob($target, $path) === $this->diskBlob($path) ? self::MATCHES : self::UNTRACKED_DIFFERS;
+                }
+                // An untracked file where the update needs a directory: a hard reset would delete it.
+                for ($dir = dirname($path); $dir !== '.'; $dir = dirname($dir)) {
+                    if (!isset($changes[$dir]) && (is_file("$this->root/$dir") || is_link("$this->root/$dir")) && $this->blob($head, $dir) === null) {
+                        $changes[$dir] = self::UNTRACKED_DIFFERS;
+                    }
                 }
             }
         }
         ksort($changes);
 
         return $changes;
+    }
+
+    /** @return string[] why these local changes block a deploy */
+    private function blockers(array $changes, string $branch): array
+    {
+        $blocked = [];
+        foreach ($changes as $path => $state) {
+            if ($state === self::DIFFERS) {
+                $blocked[] = "$path was changed on the server and differs from $branch";
+            } elseif ($state === self::UNTRACKED_DIFFERS) {
+                $blocked[] = "$path is an untracked file on the server in the way of what $branch adds";
+            }
+        }
+
+        return $blocked;
     }
 
     /** @return list<array{0: string, 1: string}> [status letter, path] */
@@ -335,7 +357,16 @@ class Deployer
 
     private function process(array $cmd, int $timeout = 60): Process
     {
-        $env = ['GIT_TERMINAL_PROMPT' => '0', 'COMPOSER_NO_INTERACTION' => '1'];
+        $env = [
+            'GIT_TERMINAL_PROMPT' => '0',
+            'COMPOSER_NO_INTERACTION' => '1',
+            // A fetch or a merge must not start git's background gc: on shared hosting it can be killed half-way.
+            'GIT_CONFIG_COUNT' => '2',
+            'GIT_CONFIG_KEY_0' => 'gc.auto',
+            'GIT_CONFIG_VALUE_0' => '0',
+            'GIT_CONFIG_KEY_1' => 'maintenance.auto',
+            'GIT_CONFIG_VALUE_1' => 'false',
+        ];
         if (!getenv('HOME')) {
             $env['HOME'] = $this->home();
         }

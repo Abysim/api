@@ -66,7 +66,9 @@ class DeployTool extends BigCatsTool
             $args[] = '--migrate';
         }
         $cmd = implode(' ', array_map('escapeshellarg', $args));
-        $pid = (int) exec(sprintf('nohup %s > %s 2>&1 & echo $!', $cmd, escapeshellarg("$dir/runs/$run.log")));
+        // Its own session, so the deploy does not end with the web server's PHP worker and its process group.
+        $setsid = is_executable('/usr/bin/setsid') ? '/usr/bin/setsid ' : '';
+        $pid = (int) exec(sprintf('nohup %s%s > %s 2>&1 < /dev/null & echo $!', $setsid, $cmd, escapeshellarg("$dir/runs/$run.log")));
         file_put_contents("$dir/runs/$run.pid", (string) $pid);
         $this->note('deploy started' . (!empty($v['migrate']) ? ' with migrate' : '') . " (run $run)");
 

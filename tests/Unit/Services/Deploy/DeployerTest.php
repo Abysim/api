@@ -169,6 +169,68 @@ class DeployerTest extends TestCase
         $this->assertSame("<?php // server\n", file_get_contents("$this->server/app/New.php"));
     }
 
+    public function test_an_untracked_file_where_master_adds_a_directory_blocks(): void
+    {
+        // app.php is already uploaded, so the update would be a hard reset, which deletes an untracked file in the way.
+        $this->write('app.php', "v2\n");
+        $this->write('docs/readme.md', "# docs\n");
+        $this->commit('feat: docs');
+        file_put_contents("$this->server/app.php", "v2\n");
+        file_put_contents("$this->server/docs", "server notes\n");
+
+        $summary = $this->deployer()->deploy();
+
+        $this->assertSame('refused', $summary['result']);
+        $this->assertSame(['app.php' => Deployer::MATCHES, 'docs' => Deployer::UNTRACKED_DIFFERS], $summary['local_changes']);
+        $this->assertSame(['docs is an untracked file on the server in the way of what master adds'], $summary['blocked']);
+        $this->assertSame("server notes\n", file_get_contents("$this->server/docs"));
+    }
+
+    public function test_a_file_changed_while_the_deploy_runs_is_named_in_the_refusal(): void
+    {
+        $this->write('app.php', "v2\n");
+        $this->commit('feat: v2');
+        file_put_contents("$this->server/app.php", "v2\n");
+
+        $summary = $this->deployer()->deploy(false, false, function (string $line) {
+            if (str_contains($line, 'commit(s):')) {
+                file_put_contents("$this->server/app.php", "edited after the check\n");
+            }
+        });
+
+        $this->assertSame('refused', $summary['result']);
+        $this->assertSame(['app.php' => Deployer::DIFFERS], $summary['local_changes']);
+        $this->assertSame(['app.php was changed on the server and differs from master'], $summary['blocked']);
+        $this->assertSame($summary['blocked'], $this->deployer()->last()['blocked']);
+        $this->assertSame("edited after the check\n", file_get_contents("$this->server/app.php"));
+    }
+
+    public function test_migrated_tells_what_ran_when_a_later_step_fails(): void
+    {
+        $this->write('artisan', "<?php file_put_contents(__DIR__ . '/artisan.calls', implode(' ', array_slice(\$argv, 1)) . \"\\n\", FILE_APPEND);\nexit((\$argv[1] ?? '') === 'config:cache' ? 1 : 0);\n");
+        $this->commit('chore: config:cache fails');
+
+        $summary = $this->deployer()->deploy(false, true);
+
+        $this->assertSame(['failed', 'config:cache', true], [$summary['result'], $summary['failed_step'], $summary['migrated']]);
+    }
+
+    public function test_git_runs_without_its_background_maintenance(): void
+    {
+        // A wrapper that notes what git reads from the environment the Deployer gives it.
+        file_put_contents("$this->tmp/git-noted", "#!/bin/sh\necho \"$1 gc.auto=$(git config --get gc.auto) maintenance.auto=$(git config --get maintenance.auto)\" >> \"$(dirname \"$0\")/git.calls\"\nexec git \"$@\"\n");
+        chmod("$this->tmp/git-noted", 0755);
+        config(['deploy.git' => "$this->tmp/git-noted"]);
+        $this->write('app.php', "v2\n");
+        $this->commit('feat: v2');
+
+        $this->assertSame('deployed', $this->deployer()->deploy()['result']);
+
+        $calls = file_get_contents("$this->tmp/git.calls");
+        $this->assertStringContainsString("fetch gc.auto=0 maintenance.auto=false\n", $calls);
+        $this->assertStringContainsString("merge gc.auto=0 maintenance.auto=false\n", $calls);
+    }
+
     public function test_dry_run_and_status_change_nothing(): void
     {
         $before = $this->headOf($this->server);
