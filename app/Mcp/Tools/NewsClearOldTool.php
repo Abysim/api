@@ -2,6 +2,7 @@
 
 namespace App\Mcp\Tools;
 
+use App\Mcp\McpNotifier;
 use App\Services\News\NewsFilterService;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\Support\Facades\Validator;
@@ -26,7 +27,7 @@ class NewsClearOldTool extends BigCatsTool
         set_time_limit(120);
 
         $result = $service->clearOld((int) ($v['days'] ?? 7), $v['run'], (bool) ($v['apply'] ?? false));
-        $this->notify($result, $v['run']);
+        $this->notify($result, $v['run'], McpNotifier::NEWS);
 
         return $this->json($result);
     }

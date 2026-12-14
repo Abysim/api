@@ -49,6 +49,7 @@ class PhotoActionTool extends BigCatsTool
             return Response::error("photo {$photo->id} (status {$status->value}): no $action button in this state");
         }
 
+        $post = $photo->message_id;
         $extra = [];
         switch ($action) {
             case 'delete':
@@ -101,7 +102,7 @@ class PhotoActionTool extends BigCatsTool
 
         $photo->refresh();
         if ($action !== 'original') {
-            $this->note("photo #{$photo->id} $action");
+            $this->note("photo #{$photo->id} $action", $photo->message_id ?: $post);
         }
 
         return $this->json([
