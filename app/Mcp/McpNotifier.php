@@ -24,15 +24,19 @@ class McpNotifier
 
     private const MAX_LENGTH = 3500;
 
+    /** Seconds between a run's replies: Telegram takes about one message a second in a chat. */
+    private const REPLY_PAUSE = 1;
+
+    /** The most replies one run sends, so the tool call stays well inside the gateway's time limit. */
+    private const MAX_REPLIES = 40;
+
     /** The longest wait, in seconds, when Telegram asks to slow down, before the one retry. */
     private const MAX_WAIT = 40;
 
-    /** True after a send that Telegram refused for its flood limit (HTTP 429). */
-    private bool $flooded = false;
-
     /**
      * A run's lines. With $kind, the lines that start with "#<id>" are grouped per item, and each item that still has
-     * a review post gets its own note replying to that post; the other lines go into one note, in their order.
+     * a review post gets its own note replying to that post, a second apart; the other lines go into one note, in
+     * their order.
      */
     public function applied(string $tool, ?string $run, array $lines, ?string $kind = null): void
     {
@@ -45,16 +49,14 @@ class McpNotifier
             }
             $posts = $this->reviewPosts($kind, array_keys($perItem));
             $replied = [];
-            foreach ($perItem as $id => $itemLines) {
-                if (!isset($posts[$id])) {
-                    continue;
-                }
-                if ($this->send($tool, $run, $header . "\n" . implode("\n", $itemLines), $posts[$id], false)) {
-                    $replied[$id] = true;
-                } elseif ($this->flooded) {
-                    // Too many notes in a row for Telegram: the lines not sent yet go into the one note below.
+            foreach (array_slice(array_intersect_key($perItem, $posts), 0, self::MAX_REPLIES, true) as $id => $itemLines) {
+                // A burst gets the chat's flood limit (429), and until it lifts the bot's own review posts fail too.
+                $replied === [] || $this->wait(self::REPLY_PAUSE);
+                if (!$this->send($tool, $run, $header . "\n" . implode("\n", $itemLines), $posts[$id], false)) {
+                    // Refused or unreachable: no more replies. The lines not sent yet go into the one note below.
                     break;
                 }
+                $replied[$id] = true;
             }
             $rest = array_values(array_filter($lines, function ($line) use ($replied) {
                 $id = $this->itemId($line);
@@ -121,14 +123,12 @@ class McpNotifier
             $params['reply_to_message_id'] = $replyTo;
             $params['allow_sending_without_reply'] = true;
         }
-        $this->flooded = false;
         try {
             $response = $this->sendMessage($params);
             if ($waitOnFlood && ($seconds = $this->retryAfter($response)) !== null) {
                 $this->wait(min($seconds, self::MAX_WAIT));
                 $response = $this->sendMessage($params);
             }
-            $this->flooded = $this->retryAfter($response) !== null;
             if (!$response->isOk()) {
                 Log::warning("MCP note not sent ($tool, $run): {$response->getDescription()}");
             }

@@ -40,13 +40,19 @@ class McpNotifierTest extends TestCase
         parent::tearDown();
     }
 
-    /** @param array<int, bool|int> $answers per send, in order: true ok, false refused, a number = 429 with that retry_after; then $ok */
+    /**
+     * @param array<int, bool|int|string> $answers per send, in order: true ok, false refused, a number = 429 with that
+     *                                             retry_after, 'down' = Telegram unreachable; then $ok
+     */
     private function notifier(bool $ok = true, array $answers = []): McpNotifier
     {
         $notifier = Mockery::mock(McpNotifier::class)->makePartial()->shouldAllowMockingProtectedMethods();
         $notifier->shouldReceive('sendMessage')->andReturnUsing(function (array $params) use ($ok, &$answers) {
             $this->sent[] = $params;
             $answer = $answers ? array_shift($answers) : $ok;
+            if ($answer === 'down') {
+                throw new RuntimeException('cURL error 28: Connection timed out');
+            }
 
             return new ServerResponse(match (true) {
                 $answer === true => ['ok' => true, 'result' => true],
@@ -116,6 +122,8 @@ class McpNotifierTest extends TestCase
         $this->assertSame([79, "MCP photo_apply, run r1:\n#7 set: Тигр"], [$this->sent[1]['reply_to_message_id'], $this->sent[1]['text']]);
         $this->assertArrayNotHasKey('reply_to_message_id', $this->sent[2]);
         $this->assertSame("MCP photo_apply, run r1:\n#6 -> status 4\n#9 skipped (status missing)\nrun file: 2 kept", $this->sent[2]['text']);
+        // A second between the replies, none before the note that takes the rest.
+        $this->assertSame([1], $this->waits);
         array_map(fn ($p) => $this->assertDeleteButton($p), $this->sent);
     }
 
@@ -159,7 +167,32 @@ class McpNotifierTest extends TestCase
 
         $this->assertSame([101, 102, null, null], array_map(fn ($p) => $p['reply_to_message_id'] ?? null, $this->sent));
         $this->assertSame("MCP photo_apply, run r6:\n#2 set: Тигр\n#3 set: Рись\nrun file: 3 kept", $this->sent[3]['text']);
-        $this->assertSame([5], $this->waits);
+        $this->assertSame([1, 5], $this->waits);
+    }
+
+    public function test_a_big_run_replies_to_its_first_40_items_a_second_apart(): void
+    {
+        DB::table('flickr_photos')->insert(array_map(fn ($id) => ['id' => $id, 'message_id' => 100 + $id], range(1, 45)));
+
+        $this->notifier()->applied('photo_apply', 'r7', array_map(fn ($id) => "#$id set: Лев", range(1, 45)), McpNotifier::PHOTO);
+
+        $this->assertCount(41, $this->sent);
+        $this->assertSame(range(101, 140), array_map(fn ($p) => $p['reply_to_message_id'], array_slice($this->sent, 0, 40)));
+        $this->assertSame("MCP photo_apply, run r7:\n" . implode("\n", array_map(fn ($id) => "#$id set: Лев", range(41, 45))), $this->sent[40]['text']);
+        $this->assertSame(array_fill(0, 39, 1), $this->waits);
+    }
+
+    public function test_when_telegram_is_unreachable_a_run_tries_twice_not_once_per_item(): void
+    {
+        DB::table('flickr_photos')->insert(array_map(fn ($id) => ['id' => $id, 'message_id' => 100 + $id], range(1, 30)));
+
+        // The client has no timeout: each try can hang for the system's connect timeout.
+        $this->notifier(true, array_fill(0, 31, 'down'))->applied('photo_apply', 'r8', array_map(fn ($id) => "#$id set: Лев", range(1, 30)), McpNotifier::PHOTO);
+
+        $this->assertCount(2, $this->sent);
+        $this->assertSame(101, $this->sent[0]['reply_to_message_id']);
+        $this->assertArrayNotHasKey('reply_to_message_id', $this->sent[1]);
+        $this->assertSame([], $this->waits);
     }
 
     public function test_a_single_note_waits_once_for_the_flood_limit_at_most_40_seconds(): void
