@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Enums\NewsStatus;
 use App\Filament\Resources\NewsResource;
 use App\Helpers\FileHelper;
+use App\Mcp\Secrets;
 use Exception;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\AsArrayObject;
@@ -260,16 +261,16 @@ class News extends Model
             try {
                 $file = FileHelper::getUrl($this->media, true);
             } catch (Exception $e) {
-                Log::error("$this->id: News media file error: " . $e->getMessage());
+                Log::error("$this->id: News media file error: " . Secrets::scrub($e->getMessage()));
             }
             if (empty($file)) {
-                Log::error("$this->id: News media file not found: $this->media");
+                Log::error("$this->id: News media file not found: " . Secrets::scrub($this->media));
                 return;
             }
 
             $mime = FileHelper::getMimeType($file);
             if (!Str::startsWith($mime, 'image/')) {
-                Log::error("$this->id: News media file is not an image: $this->media");
+                Log::error("$this->id: News media file is not an image: " . Secrets::scrub($this->media));
                 return;
             }
             $extension = Str::after($mime, 'image/') ?? 'jpg';
@@ -280,7 +281,7 @@ class News extends Model
                 $this->filename = $this->id . $hash . '.' . $extension;
                 $this->save();
             } else {
-                Log::error("$this->id: News media file not saved: $this->media");
+                Log::error("$this->id: News media file not saved: " . Secrets::scrub($this->media));
             }
         }
     }
@@ -318,7 +319,7 @@ class News extends Model
                     $model->discardChanges();
                     $model->deleteFile();
                     $model->loadMediaFile();
-                    Log::info($model->id . ': Updating news media: ' . ($model->media ?? $model->getFileUrl()));
+                    Log::info($model->id . ': Updating news media: ' . Secrets::scrub($model->media ?? $model->getFileUrl()));
                     if ($model->message_id) {
                         $response = Request::editMessageMedia([
                             'chat_id' => explode(',', config('telegram.admins'))[0],

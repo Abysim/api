@@ -7,6 +7,7 @@ use App\Http\Controllers\NewsController;
 use App\Jobs\TranslateNewsJob;
 use App\Models\News;
 use App\Services\BigCatsService;
+use App\Services\News\NewsReviewKeyboard;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -14,7 +15,6 @@ use Illuminate\Validation\Rule;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
 use Laravel\Mcp\Server\Tools\Annotations\IsDestructive;
-use Longman\TelegramBot\Entities\Message;
 
 #[IsDestructive]
 class NewsActionTool extends BigCatsTool
@@ -96,11 +96,7 @@ class NewsActionTool extends BigCatsTool
                 break;
             default:
                 // The review message the buttons sit on, as the bot's callback passes it.
-                $controller->{$action}($news, new Message([
-                    'message_id' => $news->message_id,
-                    'chat' => ['id' => explode(',', (string) config('telegram.admins'))[0], 'type' => 'private'],
-                    'date' => time(),
-                ]));
+                NewsReviewKeyboard::press($news, $action, $controller);
         }
 
         $news->refresh();
@@ -131,14 +127,7 @@ class NewsActionTool extends BigCatsTool
         $status = $news->status;
         $actions = array_merge(self::ANY, self::ADMIN[$status->value] ?? []);
         if (in_array($status, [NewsStatus::PENDING_REVIEW, NewsStatus::BEING_PROCESSED], true)) {
-            $keyboard = json_decode(json_encode($news->getInlineKeyboard()->getRawData()), true);
-            foreach ($keyboard['inline_keyboard'] ?? [] as $row) {
-                foreach ($row as $button) {
-                    if (preg_match('/^news_(\w+) /', $button['callback_data'] ?? '', $m)) {
-                        $actions[] = $m[1];
-                    }
-                }
-            }
+            $actions = array_merge($actions, NewsReviewKeyboard::actions($news));
         }
 
         return $actions;

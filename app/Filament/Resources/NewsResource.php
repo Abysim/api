@@ -5,6 +5,7 @@ namespace App\Filament\Resources;
 use App\Enums\NewsStatus;
 use App\Filament\Resources\NewsResource\Pages;
 use App\Http\Controllers\NewsController;
+use App\Mcp\Secrets;
 use App\Models\News;
 use Filament\Forms;
 use Filament\Forms\Form;
@@ -67,9 +68,18 @@ class NewsResource extends Resource
                         Forms\Components\TextInput::make('publish_tags')
                             ->maxLength(255)
                             ->default(null),
+                        // media can be a Telegram file URL with the bot token: the form shows it masked, keeps the
+                        // stored URL while the masked value is left as it is, and refuses any other masked value.
                         Forms\Components\TextInput::make('media')
                             ->maxLength(1024)
                             ->default(null)
+                            ->formatStateUsing(fn (?string $state): ?string => Secrets::scrub($state))
+                            ->dehydrateStateUsing(fn (?string $state, ?News $record): ?string => self::unmaskMedia($state, $record))
+                            ->rule(fn (?News $record): \Closure => function (string $attribute, mixed $value, \Closure $fail) use ($record): void {
+                                if (is_string($value) && Secrets::hasPlaceholder($value) && self::unmaskMedia($value, $record) === $value) {
+                                    $fail('Адреса містить приховане значення. Вставте нову адресу повністю.');
+                                }
+                            })
                             ->columnSpan(['default' => 2, 'md' => 1]),
                         Forms\Components\TextInput::make('source')
                             ->maxLength(255)
@@ -281,5 +291,15 @@ class NewsResource extends Resource
             'create' => Pages\CreateNews::route('/create'),
             'edit' => Pages\EditNews::route('/{record}/edit'),
         ];
+    }
+
+    /** The stored media URL when the form sent back its masked form unchanged, else the value as typed. */
+    public static function unmaskMedia(?string $value, ?News $record): ?string
+    {
+        if ($record !== null && $value !== null && $record->media !== null && $value === Secrets::scrub($record->media)) {
+            return $record->media;
+        }
+
+        return $value;
     }
 }
