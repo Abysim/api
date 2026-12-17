@@ -8,43 +8,55 @@
 @endphp
 
 <x-filament-panels::page>
-    {{-- Full card width on a phone; on a wide screen the image is capped so a card isn't a screen tall. --}}
+    {{--
+        Phone: the image at full card width (at most 40% of the screen height, so a portrait photo leaves room for
+        the text and buttons), buttons sharing each row and wrapping only where a row can't fit (320 px).
+        Wide screen: the image in a column beside the text, the buttons no wider than the text needs.
+    --}}
     <style>
-        .news-review-image { display: block; width: 100%; height: auto; max-height: 60vh; object-fit: contain; border-radius: 0.5rem; }
+        .news-review-card { display: flex; flex-direction: column; gap: 0.5rem; overflow-wrap: anywhere; word-break: break-word; }
+        .news-review-body { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; flex: 1 1 auto; }
+        .news-review-image { display: block; width: 100%; height: auto; max-height: 40vh; object-fit: contain; border-radius: 0.5rem; }
+        .news-review-row { display: flex; flex-wrap: wrap; gap: {{ NewsReview::BUTTON_GAP }}; }
+        .news-review-btn { flex: 1 1 0; }
         @media (min-width: 768px) {
-            .news-review-image { width: auto; max-width: 100%; max-height: 20rem; }
+            .news-review-card { flex-direction: row; align-items: flex-start; gap: 1rem; }
+            .news-review-media { flex: 0 0 16rem; }
+            .news-review-image { max-height: 20rem; }
+            .news-review-buttons { max-width: 36rem; }
         }
     </style>
 
-    <div style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; justify-content: space-between;">
-        <x-filament::tabs style="margin: 0;">
-            <x-filament::tabs.item :active="$tab === 'review'" :badge="$counts['review']" wire:click="setTab('review')">
+    @php
+        $orderLabel = $order === 'new' ? 'Порядок: спершу нові' : 'Порядок: спершу старі';
+        $tabStyle = 'padding-left: 0.5rem; padding-right: 0.5rem;';
+    @endphp
+    {{--
+        One row on a phone: the tabs (narrower padding) and the sort button. The tabs scroll sideways rather than
+        push the button to a row of its own. Tapping the open tab again reloads the list.
+    --}}
+    <div style="display: flex; flex-wrap: nowrap; gap: 0.5rem; align-items: center; justify-content: space-between;">
+        <x-filament::tabs style="margin: 0; min-width: 0;">
+            <x-filament::tabs.item :active="$tab === 'review'" :badge="$counts['review']" wire:click="setTab('review')" :style="$tabStyle">
                 На розгляді
             </x-filament::tabs.item>
-            <x-filament::tabs.item :active="$tab === 'approved'" :badge="$counts['approved']" wire:click="setTab('approved')">
+            <x-filament::tabs.item :active="$tab === 'approved'" :badge="$counts['approved']" wire:click="setTab('approved')" :style="$tabStyle">
                 Схвалені
             </x-filament::tabs.item>
         </x-filament::tabs>
 
-        @php
-            $orderLabel = $order === 'new' ? 'Порядок: спершу нові' : 'Порядок: спершу старі';
-        @endphp
-        {{-- Filament's icon button has a negative margin; margin 0 and a gap keep the two tap areas apart. --}}
-        <div style="display: flex; gap: 0.5rem; align-items: center;">
-            <x-filament::icon-button
-                icon="{{ $order === 'new' ? 'heroicon-m-bars-arrow-down' : 'heroicon-m-bars-arrow-up' }}"
-                color="gray"
-                size="xl"
-                :label="$orderLabel"
-                :tooltip="$orderLabel"
-                aria-label="{{ $orderLabel }}"
-                data-news-review-order
-                style="margin: 0;"
-                wire:click="setOrder('{{ $order === 'new' ? 'old' : 'new' }}')"
-            />
-            <x-filament::icon-button icon="heroicon-m-arrow-path" color="gray" size="xl" label="Оновити" tooltip="Оновити"
-                aria-label="Оновити" data-news-review-refresh style="margin: 0;" wire:click="$refresh" />
-        </div>
+        {{-- Filament's icon button has a negative margin; margin 0 keeps its tap area off the tabs. --}}
+        <x-filament::icon-button
+            icon="{{ $order === 'new' ? 'heroicon-m-bars-arrow-down' : 'heroicon-m-bars-arrow-up' }}"
+            color="gray"
+            size="xl"
+            :label="$orderLabel"
+            :tooltip="$orderLabel"
+            aria-label="{{ $orderLabel }}"
+            data-news-review-order
+            style="margin: 0; flex: none;"
+            wire:click="setOrder('{{ $order === 'new' ? 'old' : 'new' }}')"
+        />
     </div>
 
     @forelse ($items as $news)
@@ -57,14 +69,15 @@
         @endphp
 
         <x-filament::section compact wire:key="news-review-{{ $news->id }}" data-news-review-card="{{ $news->id }}">
-            <div style="display: flex; flex-direction: column; gap: 0.5rem; overflow-wrap: anywhere; word-break: break-word;">
+            <div class="news-review-card">
                 @if ($image)
-                    <a href="{{ $image }}" target="_blank" rel="noopener noreferrer" style="display: block;">
+                    <a href="{{ $image }}" target="_blank" rel="noopener noreferrer" class="news-review-media" style="display: block;">
                         <img src="{{ $image }}" alt="Зображення новини #{{ $news->id }}" loading="lazy"
                              referrerpolicy="no-referrer" class="news-review-image">
                     </a>
                 @endif
 
+                <div class="news-review-body">
                 <div style="display: flex; flex-wrap: wrap; gap: 0.25rem 0.5rem; align-items: center; font-size: 0.75rem;" class="{{ $muted }}">
                     <a href="{{ NewsResource::getUrl('edit', ['record' => $news]) }}" class="{{ $accent }}" style="font-weight: 600;">#{{ $news->id }}</a>
                     <span>{{ $news->date?->format('d.m.Y') }}</span>
@@ -125,14 +138,14 @@
                     @endif
                 </div>
 
-                <div style="display: flex; flex-direction: column; gap: {{ NewsReview::BUTTON_GAP }};" data-news-review-buttons>
+                <div class="news-review-buttons" style="display: flex; flex-direction: column; gap: {{ NewsReview::BUTTON_GAP }};" data-news-review-buttons>
                     @foreach (NewsReview::buttons($news) as $row)
-                        <div style="display: flex; gap: {{ NewsReview::BUTTON_GAP }};">
+                        <div class="news-review-row">
                             @foreach ($row as $button)
                                 @if (isset($button['action']))
                                     <x-filament::button :color="NewsReview::color($button['action'])"
                                         wire:click="press({{ $news->id }}, '{{ $button['action'] }}')"
-                                        data-action="{{ $button['action'] }}"
+                                        data-action="{{ $button['action'] }}" class="news-review-btn"
                                         style="{{ NewsReview::BUTTON_STYLE }}">
                                         {{ NewsReview::label($button['text']) }}
                                     </x-filament::button>
@@ -140,7 +153,7 @@
                                     @if ($url = NewsReview::safeUrl($button['url']))
                                         {{-- Filament writes href unescaped (generate_href_html), so it gets an escaped http(s) URL. --}}
                                         <x-filament::button color="gray" tag="a" :href="e($url)" target="_blank" rel="noopener noreferrer"
-                                            data-action="url" style="{{ NewsReview::BUTTON_STYLE }}">
+                                            data-action="url" class="news-review-btn" style="{{ NewsReview::BUTTON_STYLE }}">
                                             {{ NewsReview::label($button['text']) }}
                                         </x-filament::button>
                                     @endif
@@ -150,6 +163,7 @@
                             @endforeach
                         </div>
                     @endforeach
+                </div>
                 </div>
             </div>
         </x-filament::section>

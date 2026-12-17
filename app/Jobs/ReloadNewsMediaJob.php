@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Enums\NewsStatus;
 use App\Http\Controllers\NewsController;
+use App\Mcp\Secrets;
 use App\Models\News;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -36,7 +37,7 @@ class ReloadNewsMediaJob implements ShouldQueue
         $model->loadMediaFile();
 
         if (empty($model->filename)) {
-            Log::error("$this->id: ReloadNewsMediaJob media download failed: $model->media");
+            Log::error("$this->id: ReloadNewsMediaJob media download failed: " . Secrets::scrub($model->media));
             return;
         }
 

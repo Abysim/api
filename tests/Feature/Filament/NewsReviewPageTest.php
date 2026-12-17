@@ -295,14 +295,16 @@ class NewsReviewPageTest extends TestCase
         $this->assertStringContainsString('overflow-wrap: normal; word-break: normal;', $html);
         $this->assertStringNotContainsString('anywhere', NewsReview::BUTTON_STYLE);
         $this->assertStringContainsString('gap: ' . NewsReview::BUTTON_GAP, $html);
-        // Sort and refresh: 44 px, labelled, and without Filament's negative margin (an inline style beats its class).
-        foreach (['data-news-review-order' => 'Порядок: спершу старі', 'data-news-review-refresh' => 'Оновити'] as $marker => $label) {
-            $this->assertMatchesRegularExpression('/<button[^>]*' . $marker . '[^>]*>/', $html);
-            preg_match('/<button[^>]*' . $marker . '[^>]*>/', $html, $tag);
-            $this->assertStringContainsString('aria-label="' . $label . '"', $tag[0]);
-            $this->assertStringContainsString('margin: 0;', $tag[0]);
-            $this->assertStringContainsString('h-11 w-11', $tag[0]);
-        }
+        // Rows wrap only where they can't fit (320 px); each button is never narrower than its longest word.
+        $this->assertStringContainsString('.news-review-row { display: flex; flex-wrap: wrap;', $html);
+        $this->assertStringNotContainsString('min-width: 0', NewsReview::BUTTON_STYLE);
+        $this->assertStringContainsString('class="news-review-row"', $html);
+        // Sort: 44 px, labelled, in the tabs' row and without Filament's negative margin (an inline style beats its class).
+        preg_match('/<button[^>]*data-news-review-order[^>]*>/', $html, $tag);
+        $this->assertStringContainsString('aria-label="Порядок: спершу старі"', $tag[0]);
+        $this->assertStringContainsString('margin: 0;', $tag[0]);
+        $this->assertStringContainsString('h-11 w-11', $tag[0]);
+        $this->assertStringContainsString('flex-wrap: nowrap', $html);
     }
 
     public function test_news_form_masks_the_bot_token_in_media(): void
@@ -328,5 +330,52 @@ class NewsReviewPageTest extends TestCase
         // A new full URL is saved.
         $page->fillForm(['media' => 'https://cdn.example.com/new.jpg'])->call('save')->assertHasNoFormErrors();
         $this->assertSame('https://cdn.example.com/new.jpg', News::find(2)->media);
+    }
+
+    public function test_a_media_url_with_a_key_goes_through_the_image_route(): void
+    {
+        $jpeg = base64_decode('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=');
+        Http::fake(['*' => Http::response($jpeg, 200)]);
+        $url = route('filament.admin.news-review.image', ['news' => 1]);
+
+        // A public host: shown through the route, the key never in the page.
+        DB::table('news')->where('id', 1)->update(['media' => 'https://93.184.215.14/photo.jpg?token=SECRETVALUE']);
+        $html = Livewire::test(NewsReview::class)->html();
+        $this->assertStringNotContainsString('SECRETVALUE', $html);
+        $this->assertStringContainsString('src="' . $url . '"', $html);
+        $this->get($url)->assertOk()->assertHeader('Content-Type', 'image/jpeg');
+        $this->assertSame([], glob($this->storage . '/app/news-review-images/*.tmp'));
+
+        // A private address is not fetched.
+        DB::table('news')->where('id', 1)->update(['media' => 'https://127.0.0.1/photo.jpg?token=SECRETVALUE']);
+        $this->get($url)->assertNotFound();
+        DB::table('news')->where('id', 1)->update(['media' => 'https://10.0.0.5/photo.jpg?key=SECRETVALUE']);
+        $this->get($url)->assertNotFound();
+        Http::assertSentCount(1);
+    }
+
+    public function test_media_log_lines_mask_the_bot_token(): void
+    {
+        $media = 'https://api.telegram.org/file/bot123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456789/photos/p.jpg';
+        DB::table('news')->where('id', 2)->update(['media' => $media]);
+        config(['scraper.url' => 'https://scraper.example.com/']);
+        Http::fake(['*' => Http::response('nope', 404)]);
+        $lines = [];
+        \Illuminate\Support\Facades\Log::listen(function ($event) use (&$lines) {
+            $lines[] = $event->message;
+        });
+
+        News::find(2)->loadMediaFile();
+
+        $this->assertNotEmpty($lines);
+        $this->assertStringContainsString('News media file', implode("\n", $lines));
+        $this->assertStringNotContainsString('ABCdef', implode("\n", $lines));
+    }
+
+    public function test_tabs_and_order_reload_the_list(): void
+    {
+        Livewire::test(NewsReview::class)
+            ->call('setOrder', 'new')->assertSet('order', 'new')->assertSeeHtml('Порядок: спершу нові')
+            ->call('setTab', 'review')->assertSet('tab', 'review')->assertSee('Lions return to Akagera');
     }
 }

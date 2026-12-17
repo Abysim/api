@@ -2,6 +2,7 @@
 
 namespace App\Helpers;
 
+use App\Mcp\Secrets;
 use App\Models\AiUsage;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
@@ -42,7 +43,7 @@ class FileHelper
                 throw new Exception($res->body());
             }
         } catch (Exception $e) {
-            Log::warning('Failed get URL without scraper: ' . $e->getMessage());
+            Log::warning('Failed get URL without scraper: ' . Secrets::scrub($e->getMessage()));
 
             $params = [
                 'api_key' => config('scraper.key'),

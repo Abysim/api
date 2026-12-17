@@ -29,12 +29,12 @@ class NewsReview extends Page
 
     public const PER_PAGE = 20;
 
-    /** Full-width keyboard rows like the bot's, with phone-sized buttons. */
     /**
-     * A bot button on a phone: the row's width shared, at least 44 px tall. Lines break only at a space or after
-     * the leading emoji (see label()), never inside a word, so the font shrinks on narrow screens instead.
+     * A bot button: at least 44 px tall. Lines break only at a space or after the leading emoji (see label()),
+     * never inside a word; the font shrinks on narrow screens, and where a row still doesn't fit (320 px) it wraps
+     * (class news-review-btn in the view: the row's width shared, never narrower than the longest word).
      */
-    public const BUTTON_STYLE = 'flex: 1 1 0; min-width: 0; min-height: 2.75rem; justify-content: center; '
+    public const BUTTON_STYLE = 'min-height: 2.75rem; justify-content: center; '
         . 'white-space: normal; overflow-wrap: normal; word-break: normal; hyphens: none; '
         . 'font-size: clamp(0.75rem, 2.7vw, 0.875rem); line-height: 1.15; '
         . 'padding: 0.125rem 0.25rem;';
@@ -146,25 +146,34 @@ class NewsReview extends Page
     }
 
     /**
-     * The local copy if there is one. A Telegram file URL holds the bot token, so it goes through the admin's own
-     * image route instead (NewsReviewImageController). Any other media URL only if it is http(s).
+     * The local copy if there is one. A media URL with a secret in it (the bot token of a Telegram file URL, a key
+     * or token in the query) goes through the admin's own image route (NewsReviewImageController), which fetches
+     * only https URLs; an http one with a secret isn't shown. Any other media URL only if it is http(s).
      */
     public static function imageUrl(News $news): ?string
     {
         if ($news->getFileUrl()) {
             return $news->getFileUrl();
         }
-        if (self::isTelegramFileUrl($news->media)) {
-            return str_starts_with(strtolower((string) $news->media), 'https://')
+        if (self::hasSecret($news->media)) {
+            return self::isProxiedImage($news->media)
                 ? route('filament.admin.news-review.image', ['news' => $news->id])
                 : null;
         }
-        // Any other URL with a secret in it (a key in the query string) stays off the page.
-        if (Secrets::scrub($news->media) !== $news->media) {
-            return null;
-        }
 
         return self::safeUrl($news->media);
+    }
+
+    /** A URL the browser must not see: a Telegram file URL (bot token) or one Secrets::scrub() would mask. */
+    public static function hasSecret(?string $url): bool
+    {
+        return self::isTelegramFileUrl($url) || Secrets::scrub((string) $url) !== (string) $url;
+    }
+
+    /** A media URL the image route fetches for the page: https, with a secret in it. */
+    public static function isProxiedImage(?string $url): bool
+    {
+        return self::hasSecret($url) && self::safeUrl($url) !== null && str_starts_with(strtolower(trim((string) $url)), 'https://');
     }
 
     public static function isTelegramFileUrl(?string $url): bool
@@ -305,7 +314,7 @@ class NewsReview extends Page
         return Action::make('edit')
             ->label(fn (array $arguments): string => self::label($arguments['label'] ?? 'Edit'))
             ->color('gray')
-            ->extraAttributes(['style' => self::BUTTON_STYLE])
+            ->extraAttributes(['class' => 'news-review-btn', 'style' => self::BUTTON_STYLE])
             ->modalHeading(fn (array $arguments): string => '#' . ($arguments['id'] ?? '') . ': ' . ($arguments['label'] ?? ''))
             ->modalWidth('2xl')
             ->fillForm(function (array $arguments): array {
