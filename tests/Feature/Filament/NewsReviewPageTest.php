@@ -9,6 +9,7 @@ use App\Models\News;
 use App\Models\User;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Livewire\Livewire;
 use Longman\TelegramBot\Entities\Message;
@@ -127,13 +128,16 @@ class NewsReviewPageTest extends TestCase
         $controller = Mockery::mock(NewsController::class);
         $controller->shouldReceive('decline')->once()->withArgs(
             fn (News $news, Message $message) => $news->id === 2 && $message->getChat()->getId() == 42
-        );
+        )->andReturnUsing(function (News $news): void {
+            $news->status = NewsStatus::REJECTED_MANUALLY;
+            $news->save();
+        });
         $controller->shouldNotReceive('approve');
         $this->app->instance(NewsController::class, $controller);
 
         Livewire::test(NewsReview::class)
             ->call('press', 2, 'decline')
-            ->assertNotified('#2: ❌Decline')
+            ->assertNotified('#2: ❌Decline: готово')
             // Not on #1's keyboard: nothing is called.
             ->call('press', 1, 'approve')
             ->assertNotified('#1: кнопки «approve» вже немає');
@@ -166,5 +170,71 @@ class NewsReviewPageTest extends TestCase
             ->call('press', 1, 'analysis')
             ->assertActionMounted('analysis')
             ->assertSee('Виправити слово.');
+    }
+    public function test_urls_from_news_sites_are_escaped_and_only_http(): void
+    {
+        DB::table('news')->where('id', 1)->update(['link' => 'https://evil.example/a"onmouseover="alert(1)', 'media' => 'javascript:alert(2)']);
+        DB::table('news')->where('id', 2)->update(['link' => 'javascript:alert(3)']);
+
+        $html = Livewire::test(NewsReview::class)->html();
+
+        $this->assertStringNotContainsString('"onmouseover="', $html);
+        $this->assertStringContainsString('href="https://evil.example/a&quot;onmouseover=&quot;alert(1)"', $html);
+        $this->assertStringNotContainsString('javascript:', $html);
+        $this->assertStringNotContainsString('alert(2)', $html);
+        // #2's 🔗Original is left out; its source shows as text.
+        $this->assertSame(1, substr_count($html, 'data-action="url"'));
+        $this->assertStringContainsString('Укрінформ', $html);
+    }
+
+    public function test_the_bot_token_never_reaches_the_page(): void
+    {
+        $telegram = 'https://api.telegram.org/file/bot123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456789/photos/file_1.jpg';
+        DB::table('news')->where('id', 1)->update(['media' => $telegram]);
+
+        $page = Livewire::test(NewsReview::class);
+        $this->assertStringNotContainsString('ABCdef', $page->html());
+        $this->assertStringContainsString('src="' . route('filament.admin.news-review.image', ['news' => 1]) . '"', $page->html());
+
+        $page->mountAction('edit', ['id' => 1, 'field' => 'image', 'label' => '🛠️Image'])
+            ->assertActionDataSet(['value' => 'https://api.telegram.org/file/bot<secret>/photos/file_1.jpg']);
+        $page->callAction('edit', ['value' => 'https://api.telegram.org/file/bot<secret>/photos/file_1.jpg'], ['id' => 1, 'field' => 'image', 'label' => '🛠️Image'])
+            ->assertNotified('#1: не збережено');
+        $this->assertSame($telegram, News::find(1)->media);
+    }
+
+    public function test_image_route_serves_the_telegram_file_to_the_admin_only(): void
+    {
+        $jpeg = base64_decode('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=');
+        Http::fake(['api.telegram.org/*' => Http::response($jpeg, 200), '*' => Http::response('<svg/>', 200)]);
+        DB::table('news')->where('id', 1)->update(['media' => 'https://api.telegram.org/file/bot1:abc/photos/p.jpg']);
+        $url = route('filament.admin.news-review.image', ['news' => 1]);
+
+        $this->get($url)->assertOk()->assertHeader('Content-Type', 'image/jpeg');
+        // Not a Telegram file: not proxied.
+        $this->get(route('filament.admin.news-review.image', ['news' => 2]))->assertNotFound();
+
+        auth()->logout();
+        $this->get($url)->assertRedirect();
+    }
+
+    public function test_a_failed_publish_is_reported_as_failed(): void
+    {
+        DB::table('news')->where('id', 2)->update(['platform' => 'article']);
+        $controller = Mockery::mock(NewsController::class);
+        // BigCats refused: the controller leaves the item as it was.
+        $controller->shouldReceive('publishArticle')->once();
+        $this->app->instance(NewsController::class, $controller);
+
+        Livewire::test(NewsReview::class)
+            ->call('press', 2, 'publishArticle')
+            ->assertNotified('#2: 📤Publish не спрацювало');
+    }
+
+    public function test_query_methods_are_not_callable_from_the_browser(): void
+    {
+        foreach (['query', 'getItems'] as $method) {
+            $this->assertFalse((new \ReflectionMethod(NewsReview::class, $method))->isPublic(), $method);
+        }
     }
 }

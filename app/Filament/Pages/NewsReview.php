@@ -3,6 +3,7 @@
 namespace App\Filament\Pages;
 
 use App\Enums\NewsStatus;
+use App\Mcp\Secrets;
 use App\Models\News;
 use App\Services\News\NewsReviewKeyboard;
 use Filament\Actions\Action;
@@ -10,7 +11,9 @@ use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\HtmlString;
 use Livewire\Attributes\Url;
 use Livewire\WithPagination;
@@ -26,8 +29,8 @@ class NewsReview extends Page
 
     public const PER_PAGE = 20;
 
-    /** Opening text shown before "show all". */
-    public const EXCERPT = 600;
+    /** Full-width keyboard rows like the bot's, with phone-sized buttons. */
+    public const BUTTON_STYLE = 'flex: 1 1 0; min-width: 0; min-height: 2.75rem; justify-content: center; white-space: normal; overflow-wrap: anywhere; padding-left: 0.375rem; padding-right: 0.375rem;';
 
     protected static ?string $navigationIcon = 'heroicon-o-newspaper';
 
@@ -48,6 +51,12 @@ class NewsReview extends Page
     /** old: oldest first, as in the bot's chat; new: newest first. */
     #[Url]
     public string $order = 'old';
+
+    /** No page heading: the tabs say where you are, and a phone keeps the room for the cards. */
+    public function getHeading(): string|Htmlable
+    {
+        return '';
+    }
 
     public static function getNavigationBadge(): ?string
     {
@@ -76,12 +85,12 @@ class NewsReview extends Page
             : [NewsStatus::PENDING_REVIEW, NewsStatus::BEING_PROCESSED];
     }
 
-    public function query(?string $tab = null): Builder
+    protected function query(?string $tab = null): Builder
     {
         return News::query()->whereIn('status', self::statuses($tab ?? $this->tab));
     }
 
-    public function getItems(): LengthAwarePaginator
+    protected function getItems(): LengthAwarePaginator
     {
         return $this->query()
             ->orderBy('id', $this->order === 'new' ? 'desc' : 'asc')
@@ -115,9 +124,34 @@ class NewsReview extends Page
         };
     }
 
+    /**
+     * The local copy if there is one. A Telegram file URL holds the bot token, so it goes through the admin's own
+     * image route instead (NewsReviewImageController). Any other media URL only if it is http(s).
+     */
     public static function imageUrl(News $news): ?string
     {
-        return $news->getFileUrl() ?: ($news->media ?: null);
+        if ($news->getFileUrl()) {
+            return $news->getFileUrl();
+        }
+        if (self::isTelegramFileUrl($news->media)) {
+            return route('filament.admin.news-review.image', ['news' => $news->id]);
+        }
+
+        return self::safeUrl($news->media);
+    }
+
+    public static function isTelegramFileUrl(?string $url): bool
+    {
+        return (bool) preg_match('#^https?://api\.telegram\.org/file/bot#i', (string) $url);
+    }
+
+    /** The URL if it is http(s), for an href or src: a javascript: or data: URL from a news site is dropped. */
+    public static function safeUrl(?string $url): ?string
+    {
+        $url = trim((string) $url);
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+
+        return in_array($scheme, ['http', 'https'], true) && parse_url($url, PHP_URL_HOST) ? $url : null;
     }
 
     /** Press a callback button of the item's review message, as the bot does. */
@@ -148,13 +182,68 @@ class NewsReview extends Page
             return;
         }
 
+        $jobsBefore = $this->queuedJobs($id);
         try {
             NewsReviewKeyboard::press($news, $action);
-            Notification::make()->title("#$id: $label")->success()->send();
         } catch (\Throwable $e) {
             report($e);
-            Notification::make()->title("#$id: $label не вдалося")->body($e->getMessage())->danger()->send();
+            Notification::make()->title("#$id: $label не вдалося")->body(Secrets::scrub($e->getMessage()))->danger()->send();
+
+            return;
         }
+
+        $news->refresh();
+        $problem = $this->problem($news, $action, $jobsBefore);
+        if ($problem !== null) {
+            Notification::make()->title("#$id: $label не спрацювало")->body($problem)->danger()->send();
+        } elseif (in_array($action, self::JOB_ACTIONS, true)) {
+            Notification::make()->title("#$id: $label: завдання в черзі")->success()->send();
+        } else {
+            Notification::make()->title("#$id: $label: готово")->success()->send();
+        }
+    }
+
+    /** What each button leaves behind when it worked. */
+    private const RESULT_STATUS = [
+        'approve' => NewsStatus::APPROVED,
+        'publishArticle' => NewsStatus::PUBLISHED,
+        'decline' => NewsStatus::REJECTED_MANUALLY,
+        'offtopic' => NewsStatus::REJECTED_AS_OFF_TOPIC,
+        'cancel' => NewsStatus::PENDING_REVIEW,
+        'reset' => NewsStatus::PENDING_REVIEW,
+        'translation' => NewsStatus::PENDING_REVIEW,
+    ];
+
+    /** Buttons that queue a job (the controller returns quietly when it has nothing to queue). */
+    private const JOB_ACTIONS = ['clean', 'translate', 'auto', 'analyze', 'apply'];
+
+    /** Why the press did not do what the button does, or null if it did. */
+    private function problem(News $news, string $action, ?int $jobsBefore): ?string
+    {
+        if (isset(self::RESULT_STATUS[$action]) && $news->status !== self::RESULT_STATUS[$action]) {
+            return $action === 'publishArticle'
+                ? 'Статтю не опубліковано на BigCats, новина лишилася схваленою.'
+                : 'Статус новини: ' . $news->status->name . '.';
+        }
+
+        return match ($action) {
+            'deep' => $news->is_deep ? null : 'Deep не ввімкнувся.',
+            'deepest' => $news->is_deepest ? null : 'Deepest не ввімкнувся.',
+            'counter' => (int) $news->analysis_count === 0 ? null : 'Лічильник не скинувся.',
+            default => (in_array($action, self::JOB_ACTIONS, true) && $jobsBefore !== null && $this->queuedJobs($news->id) <= $jobsBefore)
+                ? 'Завдання не поставлено в чергу: кнопка вже не діє для цього стану.'
+                : null,
+        };
+    }
+
+    /** Queued jobs for the item, as the MCP tools count them; null where the queue is not the database. */
+    private function queuedJobs(int $id): ?int
+    {
+        if (config('queue.default') !== 'database') {
+            return null;
+        }
+
+        return DB::table(config('queue.connections.database.table', 'jobs'))->where('payload', 'like', "%i:$id;%")->count();
     }
 
     private function buttonLabel(News $news, string $action): ?string
@@ -189,14 +278,15 @@ class NewsReview extends Page
         return Action::make('edit')
             ->label(fn (array $arguments): string => $arguments['label'] ?? 'Edit')
             ->color('gray')
-            ->size('xs')
+            ->extraAttributes(['style' => self::BUTTON_STYLE])
             ->modalHeading(fn (array $arguments): string => '#' . ($arguments['id'] ?? '') . ': ' . ($arguments['label'] ?? ''))
             ->modalWidth('2xl')
             ->fillForm(function (array $arguments): array {
                 $news = News::query()->find($arguments['id'] ?? 0);
                 $field = NewsReviewKeyboard::EDITS[$arguments['field'] ?? ''] ?? null;
 
-                return ['value' => ($news && $field) ? $news->{$field} : null];
+                // A Telegram file URL in media carries the bot token: show it masked.
+                return ['value' => ($news && $field) ? Secrets::scrub($news->{$field}) : null];
             })
             ->form(fn (array $arguments): array => [
                 TextInput::make('value')
@@ -210,6 +300,12 @@ class NewsReview extends Page
                 $news = News::query()->find($id);
                 if ($news === null || !isset(NewsReviewKeyboard::EDITS[$field]) || !$this->hasEdit($news, $field)) {
                     Notification::make()->title("#$id: зміну не збережено, стан новини змінився")->warning()->send();
+
+                    return;
+                }
+
+                if (Secrets::hasPlaceholder($data['value'])) {
+                    Notification::make()->title("#$id: не збережено")->body('Адреса містить приховане значення. Вставте нову адресу повністю.')->warning()->send();
 
                     return;
                 }

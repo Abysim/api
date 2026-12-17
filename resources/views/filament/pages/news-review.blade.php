@@ -2,12 +2,14 @@
     use App\Enums\NewsStatus;
     use App\Filament\Pages\NewsReview;
     use App\Filament\Resources\NewsResource;
-    use Illuminate\Support\Str;
+
+    $muted = 'text-gray-500 dark:text-gray-400';
+    $accent = 'text-primary-600 dark:text-primary-400';
 @endphp
 
 <x-filament-panels::page>
-    <div style="display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; justify-content: space-between;">
-        <x-filament::tabs>
+    <div style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; justify-content: space-between;">
+        <x-filament::tabs style="margin: 0;">
             <x-filament::tabs.item :active="$tab === 'review'" :badge="$counts['review']" wire:click="setTab('review')">
                 На розгляді
             </x-filament::tabs.item>
@@ -16,130 +18,130 @@
             </x-filament::tabs.item>
         </x-filament::tabs>
 
-        <div style="display: flex; gap: 0.5rem; align-items: center;">
-            <x-filament::button size="sm" color="gray" wire:click="setOrder('{{ $order === 'new' ? 'old' : 'new' }}')">
-                {{ $order === 'new' ? 'Спершу нові' : 'Спершу старі' }}
-            </x-filament::button>
-            <x-filament::button size="sm" color="gray" icon="heroicon-m-arrow-path" wire:click="$refresh">
-                Оновити
-            </x-filament::button>
+        <div style="display: flex; gap: 0.25rem; align-items: center;">
+            <x-filament::icon-button
+                icon="{{ $order === 'new' ? 'heroicon-m-bars-arrow-down' : 'heroicon-m-bars-arrow-up' }}"
+                color="gray"
+                :label="$order === 'new' ? 'Спершу нові' : 'Спершу старі'"
+                :tooltip="$order === 'new' ? 'Спершу нові' : 'Спершу старі'"
+                wire:click="setOrder('{{ $order === 'new' ? 'old' : 'new' }}')"
+            />
+            <x-filament::icon-button icon="heroicon-m-arrow-path" color="gray" label="Оновити" tooltip="Оновити" wire:click="$refresh" />
         </div>
     </div>
 
     @forelse ($items as $news)
         @php
             $image = NewsReview::imageUrl($news);
-            $content = (string) $news->publish_content;
-            $excerpt = Str::limit($content, NewsReview::EXCERPT);
-            $host = parse_url((string) $news->link, PHP_URL_HOST);
+            $link = NewsReview::safeUrl($news->link);
+            $host = $link ? parse_url($link, PHP_URL_HOST) : null;
             $originalTitle = ($news->is_translated && $news->original_title && $news->original_title !== $news->publish_title)
                 ? $news->original_title : null;
         @endphp
 
-        <x-filament::section wire:key="news-review-{{ $news->id }}" data-news-review-card="{{ $news->id }}">
-            <div style="display: flex; flex-wrap: wrap; gap: 1rem;">
+        <x-filament::section compact wire:key="news-review-{{ $news->id }}" data-news-review-card="{{ $news->id }}">
+            <div style="display: flex; flex-direction: column; gap: 0.5rem; overflow-wrap: anywhere; word-break: break-word;">
                 @if ($image)
-                    <div style="flex: 0 0 auto; width: 16rem; max-width: 100%;">
-                        <a href="{{ $image }}" target="_blank" rel="noopener noreferrer">
-                            <img src="{{ $image }}" alt="Зображення новини #{{ $news->id }}" loading="lazy"
-                                 referrerpolicy="no-referrer"
-                                 style="width: 100%; max-height: 16rem; object-fit: cover; border-radius: 0.5rem;">
-                        </a>
-                    </div>
+                    <a href="{{ $image }}" target="_blank" rel="noopener noreferrer" style="display: block;">
+                        <img src="{{ $image }}" alt="Зображення новини #{{ $news->id }}" loading="lazy"
+                             referrerpolicy="no-referrer"
+                             style="display: block; width: 100%; height: auto; max-height: 60vh; object-fit: contain; border-radius: 0.5rem;">
+                    </a>
                 @endif
 
-                <div style="flex: 1 1 20rem; min-width: 0; display: flex; flex-direction: column; gap: 0.5rem;">
-                    <div style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; font-size: 0.75rem;" class="text-gray-500 dark:text-gray-400">
-                        <a href="{{ NewsResource::getUrl('edit', ['record' => $news]) }}" class="text-primary-600 dark:text-primary-400" style="font-weight: 600;">#{{ $news->id }}</a>
-                        <span>{{ $news->date?->format('d.m.Y') }}</span>
-                        <span>{{ $news->platform }}</span>
-                        <span>{{ $news->language }}</span>
-                        @if ($news->status === NewsStatus::BEING_PROCESSED)
-                            <x-filament::badge color="gray" size="sm">В обробці</x-filament::badge>
-                        @endif
-                        @if ($news->is_content_cleaned)
-                            <x-filament::badge color="success" size="sm">Очищено</x-filament::badge>
-                        @endif
-                        @if ($news->is_translated)
-                            <x-filament::badge color="success" size="sm">Перекладено</x-filament::badge>
-                        @endif
-                        @if ($news->is_auto)
-                            <x-filament::badge color="info" size="sm">Auto</x-filament::badge>
-                        @endif
-                        @if ($news->is_deepest)
-                            <x-filament::badge color="warning" size="sm">Deepest</x-filament::badge>
-                        @elseif ($news->is_deep)
-                            <x-filament::badge color="warning" size="sm">Deep</x-filament::badge>
-                        @endif
-                        @if ($news->analysis_count)
-                            <span>аналізів: {{ $news->analysis_count }}</span>
-                        @endif
-                    </div>
-
-                    <div style="font-size: 1.05rem; font-weight: 600; line-height: 1.4;" class="text-gray-950 dark:text-white">
-                        {{ $news->publish_title }}
-                    </div>
-                    @if ($originalTitle)
-                        <div style="font-size: 0.8rem;" class="text-gray-500 dark:text-gray-400">{{ $originalTitle }}</div>
+                <div style="display: flex; flex-wrap: wrap; gap: 0.25rem 0.5rem; align-items: center; font-size: 0.75rem;" class="{{ $muted }}">
+                    <a href="{{ NewsResource::getUrl('edit', ['record' => $news]) }}" class="{{ $accent }}" style="font-weight: 600;">#{{ $news->id }}</a>
+                    <span>{{ $news->date?->format('d.m.Y') }}</span>
+                    <span>{{ $news->platform }}</span>
+                    <span>{{ $news->language }}</span>
+                    @if ($news->status === NewsStatus::BEING_PROCESSED)
+                        <x-filament::badge color="gray" size="sm">В обробці</x-filament::badge>
                     @endif
-
-                    @if ($news->publish_tags)
-                        <div style="font-size: 0.8rem;" class="text-gray-500 dark:text-gray-400">{{ $news->publish_tags }}</div>
+                    @if ($news->is_content_cleaned)
+                        <x-filament::badge color="success" size="sm">Очищено</x-filament::badge>
                     @endif
+                    @if ($news->is_translated)
+                        <x-filament::badge color="success" size="sm">Перекладено</x-filament::badge>
+                    @endif
+                    @if ($news->is_auto)
+                        <x-filament::badge color="info" size="sm">Auto</x-filament::badge>
+                    @endif
+                    @if ($news->is_deepest)
+                        <x-filament::badge color="warning" size="sm">Deepest</x-filament::badge>
+                    @elseif ($news->is_deep)
+                        <x-filament::badge color="warning" size="sm">Deep</x-filament::badge>
+                    @endif
+                    @if ($news->analysis_count)
+                        <span>аналізів: {{ $news->analysis_count }}</span>
+                    @endif
+                </div>
 
-                    <div style="font-size: 0.875rem; line-height: 1.5;">
-                        @if (Str::length($content) > NewsReview::EXCERPT)
-                            <details>
-                                <summary style="cursor: pointer; list-style: none; white-space: pre-line;">{{ $excerpt }} <span class="text-primary-600 dark:text-primary-400">Показати весь текст</span></summary>
-                                <div style="white-space: pre-line; margin-top: 0.5rem;">{{ $content }}</div>
-                            </details>
-                        @else
-                            <div style="white-space: pre-line;">{{ $content }}</div>
+                <div style="font-size: 1.05rem; font-weight: 600; line-height: 1.35;" class="text-gray-950 dark:text-white">
+                    {{ $news->publish_title }}
+                </div>
+                @if ($originalTitle)
+                    <div style="font-size: 0.8rem;" class="{{ $muted }}">{{ $originalTitle }}</div>
+                @endif
+                @if ($news->publish_tags)
+                    <div style="font-size: 0.8rem;" class="{{ $muted }}">{{ $news->publish_tags }}</div>
+                @endif
+
+                <div x-data="{ open: false, long: false }"
+                     x-init="$nextTick(() => long = $refs.text.scrollHeight > $refs.text.clientHeight + 2)"
+                     style="font-size: 0.875rem; line-height: 1.45;">
+                    <div x-ref="text" data-news-review-text
+                         :style="open ? 'white-space: pre-line;' : 'white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden;'"
+                         style="white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden;">{{ $news->publish_content }}</div>
+                    <button type="button" x-show="long" x-cloak x-on:click="open = !open" class="{{ $accent }}"
+                            style="margin-top: 0.25rem; font-size: 0.8rem; padding: 0.5rem 0;"
+                            x-text="open ? 'Згорнути' : 'Показати весь текст'">Показати весь текст</button>
+                </div>
+
+                <div style="font-size: 0.875rem;">
+                    Джерело:
+                    @if ($link)
+                        <a href="{{ $link }}" target="_blank" rel="noopener noreferrer" class="{{ $accent }}" style="text-decoration: underline;">{{ $news->source ?: $host }}</a>
+                        @if ($news->source && $host)
+                            <span class="{{ $muted }}">({{ $host }})</span>
                         @endif
-                    </div>
+                    @else
+                        {{ $news->source }}
+                    @endif
+                </div>
 
-                    <div style="font-size: 0.875rem;">
-                        Джерело:
-                        @if ($news->link)
-                            <a href="{{ $news->link }}" target="_blank" rel="noopener noreferrer" class="text-primary-600 dark:text-primary-400" style="text-decoration: underline;">{{ $news->source ?: $host ?: $news->link }}</a>
-                            @if ($news->source && $host)
-                                <span class="text-gray-500 dark:text-gray-400">({{ $host }})</span>
-                            @endif
-                        @else
-                            {{ $news->source }}
-                        @endif
-                    </div>
-
-                    <div style="display: flex; flex-direction: column; gap: 0.375rem; margin-top: 0.25rem;" data-news-review-buttons>
-                        @foreach (NewsReview::buttons($news) as $row)
-                            <div style="display: flex; flex-wrap: wrap; gap: 0.375rem;">
-                                @foreach ($row as $button)
-                                    @if (isset($button['action']))
-                                        <x-filament::button size="xs" :color="NewsReview::color($button['action'])"
-                                            wire:click="press({{ $news->id }}, '{{ $button['action'] }}')"
-                                            data-action="{{ $button['action'] }}">
+                <div style="display: flex; flex-direction: column; gap: 0.375rem;" data-news-review-buttons>
+                    @foreach (NewsReview::buttons($news) as $row)
+                        <div style="display: flex; gap: 0.375rem;">
+                            @foreach ($row as $button)
+                                @if (isset($button['action']))
+                                    <x-filament::button :color="NewsReview::color($button['action'])"
+                                        wire:click="press({{ $news->id }}, '{{ $button['action'] }}')"
+                                        data-action="{{ $button['action'] }}"
+                                        style="{{ NewsReview::BUTTON_STYLE }}">
+                                        {{ $button['text'] }}
+                                    </x-filament::button>
+                                @elseif (isset($button['url']))
+                                    @if ($url = NewsReview::safeUrl($button['url']))
+                                        {{-- Filament writes href unescaped (generate_href_html), so it gets an escaped http(s) URL. --}}
+                                        <x-filament::button color="gray" tag="a" :href="e($url)" target="_blank" rel="noopener noreferrer"
+                                            data-action="url" style="{{ NewsReview::BUTTON_STYLE }}">
                                             {{ $button['text'] }}
                                         </x-filament::button>
-                                    @elseif (isset($button['url']))
-                                        <x-filament::button size="xs" color="gray" tag="a" :href="$button['url']" target="_blank" rel="noopener noreferrer">
-                                            {{ $button['text'] }}
-                                        </x-filament::button>
-                                    @elseif (isset($button['edit']))
-                                        {{ ($this->editAction)(['id' => $news->id, 'field' => $button['edit'], 'label' => $button['text']]) }}
                                     @endif
-                                @endforeach
-                            </div>
-                        @endforeach
-                    </div>
+                                @elseif (isset($button['edit']))
+                                    {{ ($this->editAction)(['id' => $news->id, 'field' => $button['edit'], 'label' => $button['text']]) }}
+                                @endif
+                            @endforeach
+                        </div>
+                    @endforeach
                 </div>
             </div>
         </x-filament::section>
     @empty
-        <x-filament::section>
-            <div class="text-gray-500 dark:text-gray-400">Немає новин.</div>
+        <x-filament::section compact>
+            <div class="{{ $muted }}">Немає новин.</div>
         </x-filament::section>
     @endforelse
 
     <x-filament::pagination :paginator="$items" />
-
 </x-filament-panels::page>
