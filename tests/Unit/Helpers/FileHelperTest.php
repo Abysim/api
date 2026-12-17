@@ -3,6 +3,7 @@
 namespace Tests\Unit\Helpers;
 
 use App\Helpers\FileHelper;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -53,5 +54,43 @@ class FileHelperTest extends TestCase
         $result = FileHelper::getUrl('https://example.com/page');
 
         $this->assertSame('OK', $result);
+    }
+
+    public function test_url_with_secret_is_not_sent_to_scraper(): void
+    {
+        config(['scraper.url' => 'https://scraper.example/', 'scraper.key' => 'scraper-key-1234567890']);
+        $token = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawX';
+        $urls = [
+            "https://api.telegram.org/file/bot{$token}/photos/file_1.jpg",
+            'https://cdn.example.com/img.jpg?token=abcdef123456',
+            'https://cdn.example.com/img.jpg?w=1&key=abcdef123456',
+        ];
+        Http::fake([
+            'scraper.example/*' => Http::response('SCRAPED', 200),
+            '*' => Http::response('not found', 404),
+        ]);
+
+        foreach ($urls as $url) {
+            try {
+                FileHelper::getUrl($url, true);
+                $this->fail('Expected an exception for ' . $url);
+            } catch (\Exception $e) {
+                $this->assertStringNotContainsString($token, $e->getMessage());
+            }
+        }
+
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'scraper.example'));
+    }
+
+    public function test_plain_url_still_falls_back_to_scraper(): void
+    {
+        config(['scraper.url' => 'https://scraper.example/', 'scraper.key' => 'scraper-key-1234567890']);
+        Http::fake([
+            'scraper.example/*' => Http::response('SCRAPED', 200),
+            '*' => Http::response('blocked', 403),
+        ]);
+
+        $this->assertSame('SCRAPED', FileHelper::getUrl('https://news.example.com/article'));
+        Http::assertSent(fn (Request $request) => str_contains($request->url(), 'scraper.example'));
     }
 }

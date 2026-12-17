@@ -43,7 +43,14 @@ class FileHelper
                 throw new Exception($res->body());
             }
         } catch (Exception $e) {
-            Log::warning('Failed get URL without scraper: ' . Secrets::scrub($e->getMessage()));
+            $error = Secrets::scrub($e->getMessage());
+            Log::warning('Failed get URL without scraper: ' . $error);
+
+            // A URL that carries a secret (the Telegram bot token in a file URL, a ?token= or key= value) never goes
+            // to ScraperAPI, a third-party service.
+            if (Secrets::scrub($url) !== $url) {
+                throw new Exception($error, 0);
+            }
 
             $params = [
                 'api_key' => config('scraper.key'),
