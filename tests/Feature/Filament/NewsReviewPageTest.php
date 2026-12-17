@@ -4,6 +4,8 @@ namespace Tests\Feature\Filament;
 
 use App\Enums\NewsStatus;
 use App\Filament\Pages\NewsReview;
+use App\Filament\Resources\NewsResource\Pages\EditNews;
+use App\Http\Controllers\Admin\NewsReviewImageController;
 use App\Http\Controllers\NewsController;
 use App\Models\News;
 use App\Models\User;
@@ -86,11 +88,21 @@ class NewsReviewPageTest extends TestCase
         ]);
 
         $this->actingAs(User::forceCreate(['id' => 1, 'name' => 'admin', 'email' => 'a@example.com', 'password' => 'x']));
+
+        // The image route's file cache goes to a temporary storage folder.
+        $this->storage = sys_get_temp_dir() . '/news-review-test-' . getmypid() . '-' . uniqid();
+        mkdir($this->storage . '/app', 0777, true);
+        $this->app->useStoragePath($this->storage);
     }
+
+    private string $storage;
 
     protected function tearDown(): void
     {
         Mockery::close();
+        if (isset($this->storage) && is_dir($this->storage)) {
+            exec('rm -rf ' . escapeshellarg($this->storage));
+        }
         parent::tearDown();
     }
 
@@ -236,5 +248,85 @@ class NewsReviewPageTest extends TestCase
         foreach (['query', 'getItems'] as $method) {
             $this->assertFalse((new \ReflectionMethod(NewsReview::class, $method))->isPublic(), $method);
         }
+    }
+
+    public function test_image_route_errors_are_empty_and_the_file_is_cached(): void
+    {
+        config(['app.debug' => true]);
+        $media = 'https://api.telegram.org/file/bot123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456789/photos/p.jpg';
+        DB::table('news')->where('id', 1)->update(['media' => $media]);
+        $url = route('filament.admin.news-review.image', ['news' => 1]);
+
+        $jpeg = base64_decode('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=');
+        Http::fake(['*' => Http::sequence()->push('', 500)->push($jpeg, 200)->push($jpeg, 200)]);
+
+        // Telegram down: an empty 502, not the debug page with the record (and the token).
+        $response = $this->get($url)->assertStatus(502);
+        $this->assertSame('', $response->getContent());
+
+        // Served once from Telegram, then from the file cache.
+        $this->get($url)->assertOk()->assertHeader('Content-Type', 'image/jpeg');
+        $this->get($url)->assertOk();
+        Http::assertSentCount(2);
+        $this->assertFileExists(NewsReviewImageController::cachePath(1, $media));
+
+        // A new image for the item replaces its cached file.
+        $newMedia = str_replace('p.jpg', 'q.jpg', $media);
+        DB::table('news')->where('id', 1)->update(['media' => $newMedia]);
+        $this->get($url)->assertOk();
+        $this->assertFileDoesNotExist(NewsReviewImageController::cachePath(1, $media));
+
+        // A plain-http Telegram URL is not fetched, and the page shows no image for it.
+        DB::table('news')->where('id', 1)->update(['media' => str_replace('https://', 'http://', $media)]);
+        $this->assertSame('', $this->get($url)->assertNotFound()->getContent());
+        $html = Livewire::test(NewsReview::class)->html();
+        $this->assertStringNotContainsString('ABCdef', $html);
+        $this->assertStringNotContainsString('news-review/image/1', $html);
+    }
+
+    public function test_button_labels_break_only_between_words(): void
+    {
+        $this->assertSame("❌Off\u{2011}topic", NewsReview::label('❌Off-topic'));
+        $this->assertSame("🔄Reset\u{2060}🏴", NewsReview::label('🔄Reset🏴'));
+        $this->assertSame('🛠️Image', NewsReview::label('🛠️Image'));
+
+        $html = Livewire::test(NewsReview::class)->html();
+        $this->assertStringContainsString("❌Off\u{2011}topic", $html);
+        $this->assertStringContainsString('overflow-wrap: normal; word-break: normal;', $html);
+        $this->assertStringNotContainsString('anywhere', NewsReview::BUTTON_STYLE);
+        $this->assertStringContainsString('gap: ' . NewsReview::BUTTON_GAP, $html);
+        // Sort and refresh: 44 px, labelled, and without Filament's negative margin (an inline style beats its class).
+        foreach (['data-news-review-order' => 'Порядок: спершу старі', 'data-news-review-refresh' => 'Оновити'] as $marker => $label) {
+            $this->assertMatchesRegularExpression('/<button[^>]*' . $marker . '[^>]*>/', $html);
+            preg_match('/<button[^>]*' . $marker . '[^>]*>/', $html, $tag);
+            $this->assertStringContainsString('aria-label="' . $label . '"', $tag[0]);
+            $this->assertStringContainsString('margin: 0;', $tag[0]);
+            $this->assertStringContainsString('h-11 w-11', $tag[0]);
+        }
+    }
+
+    public function test_news_form_masks_the_bot_token_in_media(): void
+    {
+        $media = 'https://api.telegram.org/file/bot123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456789/photos/p.jpg';
+        $masked = 'https://api.telegram.org/file/bot<secret>/photos/p.jpg';
+        DB::table('news')->where('id', 2)->update(['media' => $media]);
+
+        $page = Livewire::test(EditNews::class, ['record' => 2]);
+        $this->assertStringNotContainsString('ABCdef', $page->html());
+        $page->assertFormSet(['media' => $masked]);
+
+        // Saved with the masked value left as it is: the stored URL stays.
+        $page->fillForm(['publish_title' => 'Новий заголовок'])->call('save')->assertHasNoFormErrors();
+        $this->assertSame($media, News::find(2)->media);
+        $this->assertSame('Новий заголовок', News::find(2)->publish_title);
+
+        // Another masked value can't be saved.
+        $page->fillForm(['media' => 'https://api.telegram.org/file/bot<secret>/photos/other.jpg'])->call('save')
+            ->assertHasFormErrors(['media']);
+        $this->assertSame($media, News::find(2)->media);
+
+        // A new full URL is saved.
+        $page->fillForm(['media' => 'https://cdn.example.com/new.jpg'])->call('save')->assertHasNoFormErrors();
+        $this->assertSame('https://cdn.example.com/new.jpg', News::find(2)->media);
     }
 }

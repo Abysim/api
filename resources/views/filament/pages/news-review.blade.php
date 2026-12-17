@@ -8,6 +8,14 @@
 @endphp
 
 <x-filament-panels::page>
+    {{-- Full card width on a phone; on a wide screen the image is capped so a card isn't a screen tall. --}}
+    <style>
+        .news-review-image { display: block; width: 100%; height: auto; max-height: 60vh; object-fit: contain; border-radius: 0.5rem; }
+        @media (min-width: 768px) {
+            .news-review-image { width: auto; max-width: 100%; max-height: 20rem; }
+        }
+    </style>
+
     <div style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; justify-content: space-between;">
         <x-filament::tabs style="margin: 0;">
             <x-filament::tabs.item :active="$tab === 'review'" :badge="$counts['review']" wire:click="setTab('review')">
@@ -18,15 +26,24 @@
             </x-filament::tabs.item>
         </x-filament::tabs>
 
-        <div style="display: flex; gap: 0.25rem; align-items: center;">
+        @php
+            $orderLabel = $order === 'new' ? 'Порядок: спершу нові' : 'Порядок: спершу старі';
+        @endphp
+        {{-- Filament's icon button has a negative margin; margin 0 and a gap keep the two tap areas apart. --}}
+        <div style="display: flex; gap: 0.5rem; align-items: center;">
             <x-filament::icon-button
                 icon="{{ $order === 'new' ? 'heroicon-m-bars-arrow-down' : 'heroicon-m-bars-arrow-up' }}"
                 color="gray"
-                :label="$order === 'new' ? 'Спершу нові' : 'Спершу старі'"
-                :tooltip="$order === 'new' ? 'Спершу нові' : 'Спершу старі'"
+                size="xl"
+                :label="$orderLabel"
+                :tooltip="$orderLabel"
+                aria-label="{{ $orderLabel }}"
+                data-news-review-order
+                style="margin: 0;"
                 wire:click="setOrder('{{ $order === 'new' ? 'old' : 'new' }}')"
             />
-            <x-filament::icon-button icon="heroicon-m-arrow-path" color="gray" label="Оновити" tooltip="Оновити" wire:click="$refresh" />
+            <x-filament::icon-button icon="heroicon-m-arrow-path" color="gray" size="xl" label="Оновити" tooltip="Оновити"
+                aria-label="Оновити" data-news-review-refresh style="margin: 0;" wire:click="$refresh" />
         </div>
     </div>
 
@@ -44,8 +61,7 @@
                 @if ($image)
                     <a href="{{ $image }}" target="_blank" rel="noopener noreferrer" style="display: block;">
                         <img src="{{ $image }}" alt="Зображення новини #{{ $news->id }}" loading="lazy"
-                             referrerpolicy="no-referrer"
-                             style="display: block; width: 100%; height: auto; max-height: 60vh; object-fit: contain; border-radius: 0.5rem;">
+                             referrerpolicy="no-referrer" class="news-review-image">
                     </a>
                 @endif
 
@@ -109,23 +125,23 @@
                     @endif
                 </div>
 
-                <div style="display: flex; flex-direction: column; gap: 0.375rem;" data-news-review-buttons>
+                <div style="display: flex; flex-direction: column; gap: {{ NewsReview::BUTTON_GAP }};" data-news-review-buttons>
                     @foreach (NewsReview::buttons($news) as $row)
-                        <div style="display: flex; gap: 0.375rem;">
+                        <div style="display: flex; gap: {{ NewsReview::BUTTON_GAP }};">
                             @foreach ($row as $button)
                                 @if (isset($button['action']))
                                     <x-filament::button :color="NewsReview::color($button['action'])"
                                         wire:click="press({{ $news->id }}, '{{ $button['action'] }}')"
                                         data-action="{{ $button['action'] }}"
                                         style="{{ NewsReview::BUTTON_STYLE }}">
-                                        {{ $button['text'] }}
+                                        {{ NewsReview::label($button['text']) }}
                                     </x-filament::button>
                                 @elseif (isset($button['url']))
                                     @if ($url = NewsReview::safeUrl($button['url']))
                                         {{-- Filament writes href unescaped (generate_href_html), so it gets an escaped http(s) URL. --}}
                                         <x-filament::button color="gray" tag="a" :href="e($url)" target="_blank" rel="noopener noreferrer"
                                             data-action="url" style="{{ NewsReview::BUTTON_STYLE }}">
-                                            {{ $button['text'] }}
+                                            {{ NewsReview::label($button['text']) }}
                                         </x-filament::button>
                                     @endif
                                 @elseif (isset($button['edit']))

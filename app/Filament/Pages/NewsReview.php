@@ -30,7 +30,28 @@ class NewsReview extends Page
     public const PER_PAGE = 20;
 
     /** Full-width keyboard rows like the bot's, with phone-sized buttons. */
-    public const BUTTON_STYLE = 'flex: 1 1 0; min-width: 0; min-height: 2.75rem; justify-content: center; white-space: normal; overflow-wrap: anywhere; padding-left: 0.375rem; padding-right: 0.375rem;';
+    /**
+     * A bot button on a phone: the row's width shared, at least 44 px tall. Lines break only at a space or after
+     * the leading emoji (see label()), never inside a word, so the font shrinks on narrow screens instead.
+     */
+    public const BUTTON_STYLE = 'flex: 1 1 0; min-width: 0; min-height: 2.75rem; justify-content: center; '
+        . 'white-space: normal; overflow-wrap: normal; word-break: normal; hyphens: none; '
+        . 'font-size: clamp(0.75rem, 2.7vw, 0.875rem); line-height: 1.15; '
+        . 'padding: 0.125rem 0.25rem;';
+
+    /** Gap between the buttons of a row and between rows: wide enough that Decline and Off-topic aren't hit by mistake. */
+    public const BUTTON_GAP = '0.625rem';
+
+    /**
+     * The bot button's text for the page: the same characters, except that a hyphen doesn't break (U+2011) and a
+     * trailing emoji stays with its word (U+2060), as "🔄Reset🏴" would otherwise put the flag on its own line.
+     */
+    public static function label(string $text): string
+    {
+        $text = str_replace('-', "\u{2011}", $text);
+
+        return (string) preg_replace('/(?<=[\p{L}\p{N})])(?=[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}])/u', "\u{2060}", $text);
+    }
 
     protected static ?string $navigationIcon = 'heroicon-o-newspaper';
 
@@ -134,7 +155,13 @@ class NewsReview extends Page
             return $news->getFileUrl();
         }
         if (self::isTelegramFileUrl($news->media)) {
-            return route('filament.admin.news-review.image', ['news' => $news->id]);
+            return str_starts_with(strtolower((string) $news->media), 'https://')
+                ? route('filament.admin.news-review.image', ['news' => $news->id])
+                : null;
+        }
+        // Any other URL with a secret in it (a key in the query string) stays off the page.
+        if (Secrets::scrub($news->media) !== $news->media) {
+            return null;
         }
 
         return self::safeUrl($news->media);
@@ -142,7 +169,7 @@ class NewsReview extends Page
 
     public static function isTelegramFileUrl(?string $url): bool
     {
-        return (bool) preg_match('#^https?://api\.telegram\.org/file/bot#i', (string) $url);
+        return (bool) preg_match('#^\s*[a-z]*:?/*api\.telegram\.org/file/bot#i', (string) $url);
     }
 
     /** The URL if it is http(s), for an href or src: a javascript: or data: URL from a news site is dropped. */
@@ -276,7 +303,7 @@ class NewsReview extends Page
     public function editAction(): Action
     {
         return Action::make('edit')
-            ->label(fn (array $arguments): string => $arguments['label'] ?? 'Edit')
+            ->label(fn (array $arguments): string => self::label($arguments['label'] ?? 'Edit'))
             ->color('gray')
             ->extraAttributes(['style' => self::BUTTON_STYLE])
             ->modalHeading(fn (array $arguments): string => '#' . ($arguments['id'] ?? '') . ': ' . ($arguments['label'] ?? ''))
