@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use ErrorException;
 use Illuminate\Database\DetectsLostConnections;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -40,6 +41,9 @@ class TelegramCustomFetchCommand extends TelegramFetchCommand
     /** What was already logged in the current streak, so a repeat is not logged again. */
     private array $loggedInStreak = [];
 
+    /** Highest update id the bot has got to in this run, null before the first poll. */
+    private ?int $lastUpdateId = null;
+
     public function getSubscribedSignals(): array
     {
         return [];
@@ -69,7 +73,7 @@ class TelegramCustomFetchCommand extends TelegramFetchCommand
             try {
                 $response = $bot->handleGetUpdates($options);
             } catch (Throwable $e) {
-                $this->failures++;
+                $reachedNewUpdate = $this->reachedNewUpdate($bot);
 
                 if ($this->firstTimeInStreak(get_class($e) . ': ' . $e->getMessage())) {
                     report($e);
@@ -79,10 +83,22 @@ class TelegramCustomFetchCommand extends TelegramFetchCommand
                     $this->reconnect($bot);
                 }
 
+                // handleGetUpdates() also runs the handlers, and one that throws stops the
+                // batch. The update is recorded before its handler runs, so the next poll
+                // starts after it: retry at once rather than hold up the updates behind it
+                // (album photos wait only 32 s for each other). Only a new update id earns
+                // this, so a failure that repeats without progress still backs off.
+                if ($reachedNewUpdate) {
+                    continue;
+                }
+
+                $this->failures++;
                 $this->backOff($timeout - ($this->now() - $startTime));
 
                 continue;
             }
+
+            $this->reachedNewUpdate($bot);
 
             if (! $response->isOk()) {
                 $this->failures++;
@@ -101,8 +117,9 @@ class TelegramCustomFetchCommand extends TelegramFetchCommand
             if ($this->failures > 0) {
                 Log::info("telegram:custom-fetch recovered after {$this->failures} failed polls");
                 $this->failures = 0;
-                $this->loggedInStreak = [];
             }
+
+            $this->loggedInStreak = [];
         }
 
         if ($this->failures > 1) {
@@ -142,14 +159,35 @@ class TelegramCustomFetchCommand extends TelegramFetchCommand
      * Only a database error may drop the connection: Laravel's lost-connection phrases
      * also match network errors ("reset by peer"), and a failed call to Telegram must
      * not tear down a healthy MySQL handle. Longman wraps PDO errors in its own
-     * exception but keeps the SQLSTATE message.
+     * exception but keeps the SQLSTATE message. mysqlnd may also raise a warning
+     * ("PDOStatement::execute(): MySQL server has gone away") before PDO throws, and
+     * Laravel turns it into an ErrorException that Longman's catch lets through.
      */
     private function isLostDatabaseConnection(Throwable $e): bool
     {
         $isDatabaseError = $e instanceof PDOException
-            || str_contains($e->getMessage(), 'SQLSTATE');
+            || str_contains($e->getMessage(), 'SQLSTATE')
+            || ($e instanceof ErrorException && preg_match('/^PDO(Statement)?::\w+\(\): /', $e->getMessage()));
 
         return $isDatabaseError && $this->causedByLostConnection($e);
+    }
+
+    /**
+     * True when the bot got to an update id it had not reached before in this run.
+     * processUpdate() sets the id before it runs the handler; a failed poll leaves it
+     * at the last one stored in the database or handled before. Before the first poll
+     * there is nothing to compare with, so that one counts as no progress.
+     */
+    private function reachedNewUpdate(Telegram $bot): bool
+    {
+        $id = $bot->getLastUpdateId();
+        $isNew = $id !== null && $this->lastUpdateId !== null && $id > $this->lastUpdateId;
+
+        if ($id !== null && ($this->lastUpdateId === null || $id > $this->lastUpdateId)) {
+            $this->lastUpdateId = $id;
+        }
+
+        return $isNew;
     }
 
     /** True the first time this text comes up in the current streak of failures. */
