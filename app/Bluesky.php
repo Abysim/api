@@ -14,6 +14,7 @@ use DOMXPath;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use Intervention\Image\Laravel\Facades\Image;
 use Exception;
@@ -25,6 +26,11 @@ class Bluesky extends Social
     const MAX_MEDIA_COUNT = 4;
     const MAX_LINK_LENGTH = 24;
     const MAX_IMAGE_SIZE = 1000000;
+
+    /**
+     * Pauses in seconds before each repeated image upload, so up to 4 attempts in all
+     */
+    const UPLOAD_RETRY_DELAYS = [1, 3, 6];
 
     /**
      * @var BlueskyConnection
@@ -341,19 +347,23 @@ class Bluesky extends Social
             $body = (string) Image::read($body)->scaleDown(2000, 2000)->toJpeg(80);
         }
 
-        $response = $this->request('POST', 'com.atproto.repo.uploadBlob', [], $body, $type);
-        Log::info('Image: ' . json_encode($response));
-        // retry if uploading failed
-        if (!isset($response->blob)) {
+        // Bluesky sometimes refuses an upload for a moment (e.g. NotEnoughResources): retry with growing pauses
+        $response = null;
+        for ($attempt = 0; $attempt <= count(static::UPLOAD_RETRY_DELAYS); $attempt++) {
+            if ($attempt > 0) {
+                Sleep::for(static::UPLOAD_RETRY_DELAYS[$attempt - 1])->seconds();
+            }
+
             $response = $this->request('POST', 'com.atproto.repo.uploadBlob', [], $body, $type);
-            Log::info('Retry Image: ' . json_encode($response));
+            Log::info(($attempt ? 'Retry Image ' . $attempt . ': ' : 'Image: ') . json_encode($response));
+
+            if (isset($response->blob)) {
+                return $response;
+            }
         }
 
-        if (!isset($response->blob)) {
-            throw new Exception($response);
-        }
-
-        return $response;
+        // $response is an object or null, and Exception takes only a string
+        throw new Exception('Image upload failed: ' . json_encode($response));
     }
 
     /**
