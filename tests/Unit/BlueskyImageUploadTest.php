@@ -29,6 +29,7 @@ class BlueskyImageUploadTest extends TestCase
     protected function tearDown(): void
     {
         @unlink($this->image);
+        Sleep::fake(false); // the fake is static: don't leave it on for other tests
         parent::tearDown();
     }
 
