@@ -1302,7 +1302,9 @@ class NewsController extends Controller
         // With-media path: try inline 4s fetch first
         if (!empty($model->media) && empty($model->filename)) {
             try {
-                $file = Http::timeout(4)->get($model->media)->body();
+                // An image uploaded on the review page is read from its file, not fetched from our own address.
+                $upload = $model->uploadedMediaPath();
+                $file = $upload !== null ? File::get($upload) : Http::timeout(4)->get($model->media)->body();
                 if (!empty($file)) {
                     $mime = FileHelper::getMimeType($file);
                     if (Str::startsWith($mime, 'image/')) {

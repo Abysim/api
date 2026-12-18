@@ -7,6 +7,7 @@ use App\Mcp\Secrets;
 use App\Models\News;
 use App\Services\News\NewsReviewKeyboard;
 use Filament\Actions\Action;
+use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
@@ -14,8 +15,12 @@ use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\HtmlString;
 use Livewire\Attributes\Url;
+use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
 use Livewire\WithPagination;
 
 /**
@@ -40,6 +45,12 @@ class NewsReview extends Page
         . 'padding: 0.125rem 0.25rem;';
 
     /** Gap between the buttons of a row and between rows: wide enough that Decline and Off-topic aren't hit by mistake. */
+    /** Image types an upload may have, with the extension it is saved under. */
+    public const UPLOAD_TYPES = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
+
+    /** Telegram takes a photo by URL up to 5 MB. */
+    public const UPLOAD_MAX_KB = 5120;
+
     public const BUTTON_GAP = '0.625rem';
 
     /**
@@ -324,12 +335,31 @@ class NewsReview extends Page
                 // A Telegram file URL in media carries the bot token: show it masked.
                 return ['value' => ($news && $field) ? Secrets::scrub($news->{$field}) : null];
             })
-            ->form(fn (array $arguments): array => [
-                TextInput::make('value')
-                    ->hiddenLabel()
-                    ->required()
-                    ->maxLength(($arguments['field'] ?? null) === 'image' ? 1024 : 255),
-            ])
+            ->form(fn (array $arguments): array => ($arguments['field'] ?? null) === 'image'
+                ? [
+                    TextInput::make('value')
+                        ->label('Адреса зображення')
+                        ->requiredWithout('upload')
+                        ->maxLength(1024)
+                        ->validationMessages([
+                            'required_without' => 'Вкажіть адресу або виберіть файл.',
+                            'max' => 'Адреса задовга.',
+                        ]),
+                    FileUpload::make('upload')
+                        ->label('Або файл з пристрою')
+                        ->helperText('JPG, PNG або WebP до 5 МБ. Файл замінює адресу.')
+                        ->image()
+                        ->acceptedFileTypes(array_keys(self::UPLOAD_TYPES))
+                        ->maxSize(self::UPLOAD_MAX_KB)
+                        ->storeFiles(false)
+                        ->validationMessages(self::UPLOAD_MESSAGES),
+                ]
+                : [
+                    TextInput::make('value')
+                        ->hiddenLabel()
+                        ->required()
+                        ->maxLength(255),
+                ])
             ->action(function (array $data, array $arguments): void {
                 $id = (int) ($arguments['id'] ?? 0);
                 $field = $arguments['field'] ?? '';
@@ -340,16 +370,109 @@ class NewsReview extends Page
                     return;
                 }
 
-                if (Secrets::hasPlaceholder($data['value'])) {
-                    Notification::make()->title("#$id: не збережено")->body('Адреса містить приховане значення. Вставте нову адресу повністю.')->warning()->send();
+                $upload = $data['upload'] ?? null;
+                if (is_array($upload)) {
+                    $upload = reset($upload) ?: null;
+                }
+                if ($field === 'image' && $upload instanceof TemporaryUploadedFile) {
+                    $value = self::storeUpload($news, $upload);
+                    if ($value === null) {
+                        Notification::make()->title("#$id: не збережено")->body(self::UPLOAD_MESSAGES['image'])->warning()->send();
+
+                        return;
+                    }
+                } else {
+                    $value = $data['value'] ?? null;
+                    // The image field shows a Telegram file URL masked: sent back as it was, it is the stored URL.
+                    if ($field === 'image' && $value !== null && $value === Secrets::scrub($news->media)) {
+                        $value = $news->media;
+                    }
+                    if (Secrets::hasPlaceholder($value)) {
+                        Notification::make()->title("#$id: не збережено")->body('Адреса містить приховане значення. Вставте нову адресу повністю.')->warning()->send();
+
+                        return;
+                    }
+                }
+
+                $attribute = NewsReviewKeyboard::EDITS[$field];
+                if ((string) $value === (string) $news->{$attribute}) {
+                    // Also what a submit looks like when the chosen file never reached the server.
+                    Notification::make()->title("#$id: нічого не змінено")
+                        ->body($field === 'image' ? 'Це зображення вже стоїть. Якщо ви вибирали файл, він не завантажився: спробуйте ще раз.' : null)
+                        ->warning()->send();
 
                     return;
                 }
 
-                $news->{NewsReviewKeyboard::EDITS[$field]} = $data['value'];
+                if ($field === 'image') {
+                    Cache::forget(News::MEDIA_ERROR_CACHE . $id);
+                }
+                $news->{$attribute} = $value;
                 $news->save();
+
+                if ($field === 'image') {
+                    $problem = self::mediaProblem($news);
+                    if ($problem !== null) {
+                        Notification::make()->title("#$id: зображення збережено, але не показане в Telegram")->body($problem)->warning()->send();
+
+                        return;
+                    }
+                }
+
                 Notification::make()->title("#$id: збережено")->success()->send();
             });
+    }
+
+    /** Messages for the upload field, in the page's language: Laravel has no Ukrainian ones here. */
+    public const UPLOAD_MESSAGES = [
+        'image' => 'Файл має бути зображенням JPG, PNG або WebP до 5 МБ.',
+        'mimetypes' => 'Файл має бути зображенням JPG, PNG або WebP до 5 МБ.',
+        'mimes' => 'Файл має бути зображенням JPG, PNG або WebP до 5 МБ.',
+        'max' => 'Файл більший за 5 МБ.',
+        'file' => 'Файл не завантажився. Спробуйте ще раз.',
+        'uploaded' => 'Файл не завантажився. Спробуйте ще раз.',
+    ];
+
+    /**
+     * Telegram's refusal of the item's new image, or null when its review message took it (or it has none).
+     * The model's observer replaces the message's photo on a media change and leaves the refusal in the cache.
+     */
+    public static function mediaProblem(News $news): ?string
+    {
+        $error = Cache::pull(News::MEDIA_ERROR_CACHE . $news->id);
+
+        return $error === null ? null : 'Telegram не прийняв зображення: ' . (Secrets::scrub($error) ?: 'без пояснення') . '.';
+    }
+
+    /**
+     * Saves an image uploaded from the device as news/uploads/{id}-{md5}.{ext} and returns its public address to set
+     * as media, as the bot sets a photo sent to it. The file is the item's source, like an outside address:
+     * loadMediaFile() and Restore copy it into the working file, which the decline and publish cleanups delete, and
+     * the item accepts no other item's upload. The observer deletes it when media changes to something else.
+     * Null when the file is not an allowed image or can't be saved.
+     */
+    public static function storeUpload(News $news, TemporaryUploadedFile $file): ?string
+    {
+        $contents = $file->get();
+        $file->delete();
+        if (!is_string($contents) || $contents === '' || strlen($contents) > self::UPLOAD_MAX_KB * 1024) {
+            return null;
+        }
+
+        $finfo = new \finfo(FILEINFO_MIME_TYPE);
+        $extension = self::UPLOAD_TYPES[$finfo->buffer($contents)] ?? null;
+        if ($extension === null) {
+            return null;
+        }
+
+        $name = (int) $news->id . '-' . md5($contents) . '.' . $extension;
+        $dir = storage_path(News::UPLOAD_DIR);
+        File::ensureDirectoryExists($dir);
+        if (!File::put($dir . '/' . $name, $contents)) {
+            return null;
+        }
+
+        return News::uploadUrl($name);
     }
 
     public function analysisAction(): Action

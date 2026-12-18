@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\AsArrayObject;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -255,13 +256,50 @@ class News extends Model
         return storage_path('app/public/news/' . $this->filename);
     }
 
+    /** Where images uploaded on the news review page are kept: the source of media, like an outside address. */
+    public const UPLOAD_DIR = 'app/public/news/uploads';
+
+    /** The public address of this item's uploaded image named $name. */
+    public static function uploadUrl(string $name): string
+    {
+        return asset(Storage::url('news/uploads/' . $name));
+    }
+
+    /**
+     * The path of this item's image uploaded on the news review page, when $url (media by default) is that file's
+     * public address and the file is there; null for any other address, also another item's upload.
+     */
+    public function uploadedMediaPath(?string $url = null): ?string
+    {
+        $url ??= $this->media;
+        $prefix = rtrim(asset(Storage::url('news/uploads')), '/') . '/';
+        if (empty($url) || empty($this->id) || !str_starts_with($url, $prefix)) {
+            return null;
+        }
+
+        $name = substr($url, strlen($prefix));
+        if (!preg_match('/^' . (int) $this->id . '-[0-9a-f]{32}\.(?:jpg|png|webp)$/', $name)) {
+            return null;
+        }
+
+        $path = storage_path(self::UPLOAD_DIR . '/' . $name);
+
+        return File::isFile($path) ? $path : null;
+    }
+
     public function loadMediaFile(): void
     {
         if (empty($this->filename) && !empty($this->media)) {
-            try {
-                $file = FileHelper::getUrl($this->media, true);
-            } catch (Exception $e) {
-                Log::error("$this->id: News media file error: " . Secrets::scrub($e->getMessage()));
+            // An uploaded image is read from its file instead of being fetched from our own address.
+            $upload = $this->uploadedMediaPath();
+            if ($upload !== null) {
+                $file = File::get($upload);
+            } else {
+                try {
+                    $file = FileHelper::getUrl($this->media, true);
+                } catch (Exception $e) {
+                    Log::error("$this->id: News media file error: " . Secrets::scrub($e->getMessage()));
+                }
             }
             if (empty($file)) {
                 Log::error("$this->id: News media file not found: " . Secrets::scrub($this->media));
@@ -286,6 +324,9 @@ class News extends Model
         }
     }
 
+    /** Cache key prefix for Telegram's refusal of an item's new image, read by the review page. */
+    public const MEDIA_ERROR_CACHE = 'news_media_error_';
+
     protected static function booted(): void
     {
         static::unguard();
@@ -296,6 +337,14 @@ class News extends Model
         });
 
         static::updated(function (News $model) {
+            // An image uploaded on the review page is the item's source until media changes to something else.
+            if ($model->wasChanged('media')) {
+                $oldUpload = $model->uploadedMediaPath($model->getOriginal('media'));
+                if ($oldUpload !== null && $oldUpload !== $model->uploadedMediaPath()) {
+                    File::delete($oldUpload);
+                }
+            }
+
             if ($model->message_id) {
                 if (
                     $model->wasChanged('publish_title')
@@ -349,6 +398,13 @@ class News extends Model
                             if (!$response->isOk()) {
                                 Log::error($model->id . ': Failed to send media: ' . $response->getDescription());
                             }
+                        }
+
+                        // The review page reports a refusal instead of a plain "saved".
+                        if ($response->isOk()) {
+                            Cache::forget(self::MEDIA_ERROR_CACHE . $model->id);
+                        } else {
+                            Cache::put(self::MEDIA_ERROR_CACHE . $model->id, (string) $response->getDescription(), 300);
                         }
 
                         if ($response->isOk() && empty($model->filename)) {
