@@ -167,23 +167,92 @@ class NewsReviewPageTest extends TestCase
             ->assertNotified('#1: збережено');
 
         $news = News::find(1);
-        $prefix = rtrim(asset('storage/news'), '/') . '/';
+        $prefix = rtrim(asset('storage/news/uploads'), '/') . '/';
         $this->assertStringStartsWith($prefix, $news->media);
         $name = substr($news->media, strlen($prefix));
-        $this->assertMatchesRegularExpression('/^1[0-9a-f]{32}-u\d+\.jpg$/', $name);
-        $this->assertFileExists($this->storage . '/app/public/news/' . $name);
-        $this->assertSame($name, News::localMediaFilename($news->media));
+        $this->assertMatchesRegularExpression('/^1-[0-9a-f]{32}\.jpg$/', $name);
+        $source = $this->storage . '/app/public/news/uploads/' . $name;
+        $this->assertFileExists($source);
+        $this->assertSame($source, $news->uploadedMediaPath());
 
-        // The observer's reload takes the uploaded file as it is, without fetching our own address.
+        // The observer's reload copies the uploaded file into the working file, without fetching our own address.
         $news->loadMediaFile();
-        $this->assertSame($name, $news->fresh()->filename);
+        $news = $news->fresh();
+        $this->assertMatchesRegularExpression('/^1[0-9a-f]{32}\.jpe?g$/', $news->filename);
+        $this->assertFileEquals($source, $this->storage . '/app/public/news/' . $news->filename);
         Http::assertNothingSent();
         $this->assertStringContainsString('src="' . $news->getFileUrl() . '"', Livewire::test(NewsReview::class)->html());
 
+        // The decline and publish cleanups delete the working file; the upload stays, so the image can be loaded again.
+        $news->deleteFile();
+        $this->assertFileExists($source);
+        $news->loadMediaFile();
+        $this->assertNotEmpty($news->fresh()->filename);
+        Http::assertNothingSent();
+
         // Other addresses are not taken for an uploaded file.
-        $this->assertNull(News::localMediaFilename('https://cdn.example.com/storage/news/' . $name));
-        $this->assertNull(News::localMediaFilename($prefix . '../../.env'));
-        $this->assertNull(News::localMediaFilename($prefix . 'missing.jpg'));
+        $this->assertNull($news->uploadedMediaPath('https://cdn.example.com/storage/news/uploads/' . $name));
+        $this->assertNull($news->uploadedMediaPath($prefix . '../../../.env'));
+        $this->assertNull($news->uploadedMediaPath($prefix . '1-' . str_repeat('0', 32) . '.jpg'));
+        $this->assertNull($news->uploadedMediaPath(asset('storage/news/' . $news->filename)));
+    }
+
+    public function test_a_new_image_deletes_the_old_upload(): void
+    {
+        $args = ['id' => 1, 'field' => 'image', 'label' => '🛠️Image'];
+        Livewire::test(NewsReview::class)
+            ->callAction('edit', ['upload' => [UploadedFile::fake()->image('lion.jpg', 40, 30)]], $args);
+        $first = News::find(1)->uploadedMediaPath();
+
+        Livewire::test(NewsReview::class)
+            ->callAction('edit', ['upload' => [UploadedFile::fake()->image('tiger.png', 30, 40)]], $args)
+            ->assertNotified('#1: збережено');
+        $second = News::find(1)->uploadedMediaPath();
+        $this->assertNotNull($second);
+        $this->assertFileDoesNotExist($first);
+
+        Livewire::test(NewsReview::class)
+            ->callAction('edit', ['value' => 'https://cdn.example.com/tiger.jpg'], $args)
+            ->assertNotified('#1: збережено');
+        $this->assertFileDoesNotExist($second);
+    }
+
+    public function test_an_item_does_not_take_another_items_upload(): void
+    {
+        Http::fake(['*' => Http::response('', 404)]);
+        $args = ['id' => 1, 'field' => 'image', 'label' => '🛠️Image'];
+        Livewire::test(NewsReview::class)
+            ->callAction('edit', ['upload' => [UploadedFile::fake()->image('lion.jpg', 40, 30)]], $args);
+        $url = News::find(1)->media;
+        $source = News::find(1)->uploadedMediaPath();
+
+        $other = News::find(2);
+        $this->assertNull($other->uploadedMediaPath($url));
+        $other->media = $url;
+        $other->loadMediaFile();
+        $this->assertEmpty($other->fresh()->filename);
+        $other->deleteFile();
+        $this->assertFileExists($source);
+    }
+
+    public function test_restore_after_decline_finds_the_uploaded_image(): void
+    {
+        Http::fake();
+        Livewire::test(NewsReview::class)
+            ->callAction('edit', ['upload' => [UploadedFile::fake()->image('lion.jpg', 40, 30)]], ['id' => 1, 'field' => 'image', 'label' => '🛠️Image']);
+        DB::table('news')->where('id', 1)->update(['status' => NewsStatus::REJECTED_MANUALLY->value, 'filename' => null]);
+
+        \Illuminate\Support\Facades\Queue::fake();
+
+        // Restore reads the image before it sends the item to Telegram, which has no bot in tests.
+        try {
+            app(NewsController::class)->restore(News::find(1));
+        } catch (\Throwable) {
+        }
+
+        $this->assertMatchesRegularExpression('/^1[0-9a-f]{32}\.jpe?g$/', (string) News::find(1)->filename);
+        Http::assertNothingSent();
+        \Illuminate\Support\Facades\Queue::assertNothingPushed();
     }
 
     public function test_upload_that_is_not_an_image_is_refused(): void
@@ -191,10 +260,66 @@ class NewsReviewPageTest extends TestCase
         $args = ['id' => 1, 'field' => 'image', 'label' => '🛠️Image'];
 
         Livewire::test(NewsReview::class)
-            ->callAction('edit', ['upload' => [UploadedFile::fake()->createWithContent('lion.jpg', '<?php echo 1;')]], $args);
+            ->callAction('edit', ['upload' => [UploadedFile::fake()->createWithContent('lion.jpg', '<?php echo 1;')]], $args)
+            ->assertNotified('#1: не збережено')
+            ->assertNotNotified('#1: збережено');
 
         $this->assertSame('https://cdn.example.com/lion.jpg', News::find(1)->media);
-        $this->assertDirectoryDoesNotExist($this->storage . '/app/public/news');
+        $this->assertDirectoryDoesNotExist($this->storage . '/app/public/news/uploads');
+    }
+
+    public function test_a_file_over_5_mb_is_refused_in_ukrainian(): void
+    {
+        Livewire::test(NewsReview::class)
+            ->callAction('edit', ['upload' => [UploadedFile::fake()->image('lion.jpg', 40, 30)->size(6000)]], ['id' => 1, 'field' => 'image', 'label' => '🛠️Image'])
+            ->assertHasActionErrors(['upload'])
+            ->assertSee('Файл більший за 5 МБ.');
+
+        $this->assertSame('https://cdn.example.com/lion.jpg', News::find(1)->media);
+    }
+
+    public function test_a_file_that_passes_the_form_but_is_not_an_image_is_refused_by_the_save(): void
+    {
+        $file = Mockery::mock(\Livewire\Features\SupportFileUploads\TemporaryUploadedFile::class);
+        $file->shouldReceive('get')->andReturn('<?php echo 1;');
+        $file->shouldReceive('delete')->once();
+
+        $this->assertNull(NewsReview::storeUpload(News::find(1), $file));
+        $this->assertDirectoryDoesNotExist($this->storage . '/app/public/news/uploads');
+    }
+
+    public function test_a_submit_without_a_change_is_not_reported_as_saved(): void
+    {
+        $args = ['id' => 1, 'field' => 'image', 'label' => '🛠️Image'];
+
+        // What the form sends when the chosen file never reached the server: the address as it was.
+        Livewire::test(NewsReview::class)
+            ->callAction('edit', ['value' => 'https://cdn.example.com/lion.jpg', 'upload' => []], $args)
+            ->assertNotified('#1: нічого не змінено')
+            ->assertNotNotified('#1: збережено');
+
+        // Neither the address nor a file: the form refuses it, in Ukrainian.
+        Livewire::test(NewsReview::class)
+            ->callAction('edit', ['value' => '', 'upload' => []], $args)
+            ->assertHasActionErrors(['value'])
+            ->assertSee('Вкажіть адресу або виберіть файл.');
+    }
+
+    public function test_a_telegram_refusal_is_not_reported_as_saved(): void
+    {
+        Http::fake();
+        // The model's observer leaves Telegram's refusal of the new photo here (items in this test have no message).
+        News::updated(fn (News $news) => $news->wasChanged('media')
+            ? \Illuminate\Support\Facades\Cache::put(News::MEDIA_ERROR_CACHE . $news->id, 'Bad Request: wrong type of the web page content', 300)
+            : null);
+
+        Livewire::test(NewsReview::class)
+            ->callAction('edit', ['value' => 'https://cdn.example.com/tiger.jpg'], ['id' => 1, 'field' => 'image', 'label' => '🛠️Image'])
+            ->assertNotified('#1: зображення збережено, але не показане в Telegram')
+            ->assertNotNotified('#1: збережено');
+
+        $this->assertSame('https://cdn.example.com/tiger.jpg', News::find(1)->media);
+        $this->assertNull(\Illuminate\Support\Facades\Cache::get(News::MEDIA_ERROR_CACHE . 1));
     }
 
     public function test_title_edit_has_no_upload_field(): void
@@ -260,7 +385,11 @@ class NewsReviewPageTest extends TestCase
 
         $page->mountAction('edit', ['id' => 1, 'field' => 'image', 'label' => '🛠️Image'])
             ->assertActionDataSet(['value' => 'https://api.telegram.org/file/bot<secret>/photos/file_1.jpg']);
+        // Sent back unchanged, the masked address is the stored one: nothing changes.
         $page->callAction('edit', ['value' => 'https://api.telegram.org/file/bot<secret>/photos/file_1.jpg'], ['id' => 1, 'field' => 'image', 'label' => '🛠️Image'])
+            ->assertNotified('#1: нічого не змінено');
+        // Any other masked address is refused.
+        $page->callAction('edit', ['value' => 'https://api.telegram.org/file/bot<secret>/photos/file_2.jpg'], ['id' => 1, 'field' => 'image', 'label' => '🛠️Image'])
             ->assertNotified('#1: не збережено');
         $this->assertSame($telegram, News::find(1)->media);
     }
