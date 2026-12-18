@@ -3,10 +3,12 @@
 namespace App\Services\News;
 
 use App\Enums\NewsStatus;
+use App\Mcp\Secrets;
 use App\Models\News;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
+use Throwable;
 
 /**
  * Read and write an article's translation for the translation-QA workflow, shared by NewsTranslationController
@@ -76,10 +78,16 @@ class NewsTranslationService
         ];
     }
 
+    /** The review keyboard's button that sends an item to publication: 📤Publish for articles, ✅Approve otherwise. */
+    public const PUBLISH_ACTIONS = ['publishArticle', 'approve'];
+
     /**
-     * Writes the corrected translation. $input: title, content, lock, optional cycles and outcome; a bad shape throws
-     * ValidationException. Returns [HTTP status, body]: 422 bad UTF-8 or over the byte cap, 404 not found, 409 lock
-     * failed, 200 saved. Uses save(), so the News observer refreshes the Telegram caption.
+     * Writes the corrected translation. $input: title, content, lock, optional cycles and outcome, and publish; a bad
+     * shape throws ValidationException. Returns [HTTP status, body]: 422 bad UTF-8 or over the byte cap, 404 not found,
+     * 409 lock failed, 200 saved. Uses save(), so the News observer refreshes the Telegram caption.
+     *
+     * With publish true, a successful save then presses the bot's button that sends the item to publication
+     * (publish()); its result is in the body's `published`. Nothing is pressed when the save fails.
      */
     public function update(int $id, array $input, array $logContext = [], bool $backup = false): array
     {
@@ -89,6 +97,7 @@ class NewsTranslationService
             'lock' => 'required|string|size:32',
             'cycles' => 'nullable|integer|min:0|max:64',
             'outcome' => 'nullable|string|max:64',
+            'publish' => 'nullable|boolean',
         ]);
 
         // Reject malformed UTF-8 before it can reach the Telegram caption or the
@@ -150,7 +159,46 @@ class NewsTranslationService
             'content_md5' => md5($content),
             'bytes' => $bytes,
             'analysis_count' => $news->analysis_count,
+            ...(!empty($data['publish']) ? ['published' => $this->publish($news, $logContext, $data['outcome'] ?? null)] : []),
         ]];
+    }
+
+    /**
+     * Presses the review keyboard's ✅Approve or 📤Publish button, whichever the bot shows for the item now, as the
+     * bot's callback does (NewsReviewKeyboard::press). Only from status 3 (in review): while a job is processing the
+     * item (status 10) it would set the status back to 3 later and the approval would be lost. Never for a capped
+     * (not converged) QA run. The translation is already saved, so a failure is reported, not thrown.
+     */
+    public function publish(News $news, array $logContext = [], ?string $outcome = null): array
+    {
+        $news->refresh();
+        $action = null;
+        $refused = null;
+        if ($outcome === 'capped') {
+            $refused = 'the QA run did not converge (outcome capped): saved, not published';
+        } elseif ($news->status !== NewsStatus::PENDING_REVIEW) {
+            $refused = "the item is not in review (status {$news->status->value}): saved, not published";
+        } else {
+            $action = array_values(array_intersect(self::PUBLISH_ACTIONS, NewsReviewKeyboard::actions($news)))[0] ?? null;
+            $refused = $action === null ? 'no Approve or Publish button in this state: saved, not published' : null;
+        }
+        if ($refused !== null) {
+            $result = ['action' => null, 'status' => $news->status->value, 'ok' => false, 'error' => $refused];
+        } else {
+            try {
+                NewsReviewKeyboard::press($news, $action);
+                $news->refresh();
+                $done = $news->status === ($action === 'approve' ? NewsStatus::APPROVED : NewsStatus::PUBLISHED);
+                $result = ['action' => $action, 'status' => $news->status->value, 'ok' => $done]
+                    + ($done ? [] : ['error' => 'the status did not change']);
+            } catch (Throwable $e) {
+                $result = ['action' => $action, 'status' => $news->fresh()?->status->value, 'ok' => false, 'error' => Secrets::scrub($e->getMessage())];
+            }
+        }
+
+        Log::info('translation-qa publish: ' . json_encode(['id' => $news->id] + $result + $logContext, JSON_UNESCAPED_UNICODE));
+
+        return $result;
     }
 
     /**
