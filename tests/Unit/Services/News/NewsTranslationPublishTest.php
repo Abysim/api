@@ -129,9 +129,32 @@ class NewsTranslationPublishTest extends TestCase
         $this->controller->shouldNotReceive('approve');
 
         $this->assertSame(
-            ['action' => null, 'status' => 5, 'error' => 'no Approve or Publish button in this state'],
+            ['action' => null, 'status' => 5, 'ok' => false, 'error' => 'the item is not in review (status 5): saved, not published'],
             $this->save(3, ['publish' => true])[1]['published']
         );
+    }
+
+    public function test_no_press_while_a_job_processes_the_item(): void
+    {
+        $this->controller->shouldNotReceive('approve');
+        DB::table('news')->where('id', 1)->update(['status' => 10]);
+
+        [$status, $body] = $this->save(1, ['publish' => true]);
+        $this->assertSame(200, $status);
+        $this->assertSame(['action' => null, 'status' => 10, 'ok' => false,
+            'error' => 'the item is not in review (status 10): saved, not published'], $body['published']);
+    }
+
+    public function test_a_capped_run_is_saved_but_not_published(): void
+    {
+        $this->controller->shouldNotReceive('approve');
+
+        [$status, $body] = $this->save(1, ['publish' => true, 'outcome' => 'capped']);
+        $this->assertSame(200, $status);
+        $this->assertFalse($body['published']['ok']);
+        $this->assertStringContainsString('outcome capped', $body['published']['error']);
+        $this->assertSame('Текст про левів', DB::table('news')->where('id', 1)->value('publish_content'));
+        $this->assertSame(3, (int) DB::table('news')->where('id', 1)->value('status'));
     }
 
     public function test_a_failed_press_is_reported_and_the_save_stands(): void

@@ -159,24 +159,31 @@ class NewsTranslationService
             'content_md5' => md5($content),
             'bytes' => $bytes,
             'analysis_count' => $news->analysis_count,
-            ...(!empty($data['publish']) ? ['published' => $this->publish($news, $logContext)] : []),
+            ...(!empty($data['publish']) ? ['published' => $this->publish($news, $logContext, $data['outcome'] ?? null)] : []),
         ]];
     }
 
     /**
      * Presses the review keyboard's ✅Approve or 📤Publish button, whichever the bot shows for the item now, as the
-     * bot's callback does (NewsReviewKeyboard::press), and only while the item is in review, as news_action allows it.
-     * The translation is already saved, so a failure is reported, not thrown.
+     * bot's callback does (NewsReviewKeyboard::press). Only from status 3 (in review): while a job is processing the
+     * item (status 10) it would set the status back to 3 later and the approval would be lost. Never for a capped
+     * (not converged) QA run. The translation is already saved, so a failure is reported, not thrown.
      */
-    public function publish(News $news, array $logContext = []): array
+    public function publish(News $news, array $logContext = [], ?string $outcome = null): array
     {
         $news->refresh();
         $action = null;
-        if (in_array($news->status, [NewsStatus::PENDING_REVIEW, NewsStatus::BEING_PROCESSED], true)) {
+        $refused = null;
+        if ($outcome === 'capped') {
+            $refused = 'the QA run did not converge (outcome capped): saved, not published';
+        } elseif ($news->status !== NewsStatus::PENDING_REVIEW) {
+            $refused = "the item is not in review (status {$news->status->value}): saved, not published";
+        } else {
             $action = array_values(array_intersect(self::PUBLISH_ACTIONS, NewsReviewKeyboard::actions($news)))[0] ?? null;
+            $refused = $action === null ? 'no Approve or Publish button in this state: saved, not published' : null;
         }
-        if ($action === null) {
-            $result = ['action' => null, 'status' => $news->status->value, 'error' => 'no Approve or Publish button in this state'];
+        if ($refused !== null) {
+            $result = ['action' => null, 'status' => $news->status->value, 'ok' => false, 'error' => $refused];
         } else {
             try {
                 NewsReviewKeyboard::press($news, $action);

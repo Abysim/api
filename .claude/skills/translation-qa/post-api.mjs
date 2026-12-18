@@ -29,7 +29,7 @@ const sourcePath = arg('--source');
 const apply = argv.includes('--apply');
 const publishWanted = argv.includes('--publish');
 if (!id || !/^\d+$/.test(id) || !resultPath || !sourcePath) {
-  console.error(JSON.stringify({ ok: false, error: 'usage: --id <N> --result <task-output.json> --source <source.json> [--apply]' }));
+  console.error(JSON.stringify({ ok: false, error: 'usage: --id <N> --result <task-output.json> --source <source.json> [--apply] [--publish]' }));
   process.exit(2);
 }
 const baseUrl = String(arg('--base-url', process.env.TQA_BASE_URL || 'https://api.abysim.com')).replace(/\/+$/, '');
