@@ -181,4 +181,14 @@ class McpToolsTest extends TestCase
         BigCatsServer::tool(NewsTranslationSaveTool::class, ['id' => 5, 'title' => ' T ', 'content' => "C\n", 'lock' => str_repeat('b', 32), 'outcome' => ''])
             ->assertHasErrors();
     }
+
+    public function test_news_save_passes_publish_and_returns_its_result(): void
+    {
+        $this->news->shouldReceive('update')->once()
+            ->with(5, ['id' => 5, 'title' => 'T', 'content' => 'C', 'lock' => str_repeat('b', 32), 'publish' => true], ['via' => 'mcp'], true)
+            ->andReturn([200, ['ok' => true, 'id' => 5, 'published' => ['action' => 'approve', 'status' => 5, 'ok' => true]]]);
+
+        BigCatsServer::tool(NewsTranslationSaveTool::class, ['id' => 5, 'title' => 'T', 'content' => 'C', 'lock' => str_repeat('b', 32), 'publish' => true])
+            ->assertHasNoErrors()->assertSee('"action":"approve"');
+    }
 }

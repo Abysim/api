@@ -56,7 +56,8 @@ class BigCatsServer extends Server
         Translations (the translation-qa skill): news_translation_queue lists the cleaned news waiting for
         translation or its QA; news_translation_get reads an article's translatable fields and its lock;
         news_translation_save writes the corrected Ukrainian title and content, and fails with 409 if the article
-        changed since the read.
+        changed since the read; with publish true, a successful save also sends the article to publication itself
+        (the bot's ✅Approve, or 📤Publish for articles), which the skill does after a converged run.
 
         The bot's buttons and commands, the admin pages and the API: news_action and photo_action press one review
         button or admin action on one item (approve, publish, decline, clean, translate, analyze and the rest) or

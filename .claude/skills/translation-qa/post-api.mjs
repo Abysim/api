@@ -7,7 +7,9 @@
 // flags, analysis_count) is server-side PHP. Default = PREVIEW (writes nothing); --apply performs the POST.
 //
 // Usage:
-//   node post-api.mjs --id <N> --result <task-output.json> --source <source.json> [--apply] [--base-url ...]
+//   node post-api.mjs --id <N> --result <task-output.json> --source <source.json> [--apply] [--publish] [--base-url ...]
+//   --publish: after a successful save the server presses the review bot's ✅Approve (📤Publish for articles)
+//   button, exactly as the bot does; never sent for a capped (not converged) result, even with --force.
 //   Token: $TQA_API_TOKEN, else the project-root .env.
 //
 // Prints ONE line of JSON. --apply success: {ok:true, written:true, http:200, content_md5, bytes,
@@ -25,6 +27,7 @@ const id = arg('--id');
 const resultPath = arg('--result');
 const sourcePath = arg('--source');
 const apply = argv.includes('--apply');
+const publishWanted = argv.includes('--publish');
 if (!id || !/^\d+$/.test(id) || !resultPath || !sourcePath) {
   console.error(JSON.stringify({ ok: false, error: 'usage: --id <N> --result <task-output.json> --source <source.json> [--apply]' }));
   process.exit(2);
@@ -53,8 +56,11 @@ for (const [name, v] of [['result.title', title], ['result.content', content], [
   if (typeof v !== 'string' || v.length === 0) { console.error(JSON.stringify({ ok: false, error: `missing/empty ${name}` })); process.exit(2); }
 }
 
+// Publication follows only a converged run: a capped result written with --force is saved but not published.
+const publish = publishWanted && outcome !== 'capped';
 const payload = JSON.stringify({
   title, content, lock,
+  ...(publish ? { publish: true } : {}),
   ...(Number.isInteger(cycles) ? { cycles: Math.min(cycles, 64) } : {}), // server caps analysis_count at 64
   ...(outcome ? { outcome: String(outcome).slice(0, 64) } : {}),
 });
@@ -64,7 +70,7 @@ if (!apply) {
   console.log(JSON.stringify({
     ok: true, mode: 'preview', id: Number(id), url, lock,
     titleChars: title.length, contentBytes: Buffer.byteLength(content, 'utf8'),
-    cycles: Number.isInteger(cycles) ? cycles : null, outcome,
+    cycles: Number.isInteger(cycles) ? cycles : null, outcome, publish,
     note: 'PREVIEW — nothing written; re-run with --apply to POST',
   }));
   process.exit(0);
