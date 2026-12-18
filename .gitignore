@@ -26,5 +26,7 @@ yarn-error.log
 .claude/*
 !.claude/skills/
 !.claude/agents/
+!.claude/hooks/
+!.claude/settings.json
 .omc
 /error_log
