@@ -37,8 +37,11 @@
     --}}
     <div style="display: flex; flex-wrap: nowrap; gap: 0.5rem; align-items: center; justify-content: space-between;">
         <x-filament::tabs style="margin: 0; min-width: 0;">
-            <x-filament::tabs.item :active="$tab === 'review'" :badge="$counts['review']" wire:click="setTab('review')" :style="$tabStyle">
-                На розгляді
+            <x-filament::tabs.item :active="$tab === 'filtered'" :badge="$counts['filtered']" wire:click="setTab('filtered')" :style="$tabStyle">
+                Відфільтровані
+            </x-filament::tabs.item>
+            <x-filament::tabs.item :active="$tab === 'unfiltered'" :badge="$counts['unfiltered']" wire:click="setTab('unfiltered')" :style="$tabStyle">
+                Не відфільтровані
             </x-filament::tabs.item>
             <x-filament::tabs.item :active="$tab === 'approved'" :badge="$counts['approved']" wire:click="setTab('approved')" :style="$tabStyle">
                 Схвалені
@@ -169,7 +172,7 @@
         </x-filament::section>
     @empty
         <x-filament::section compact>
-            <div class="{{ $muted }}">Немає новин.</div>
+            <div class="{{ $muted }}">{{ $tab === 'filtered' && $counts['unfiltered'] ? 'Немає відфільтрованих новин. Решта у вкладці «Не відфільтровані».' : 'Немає новин.' }}</div>
         </x-filament::section>
     @endforelse
 

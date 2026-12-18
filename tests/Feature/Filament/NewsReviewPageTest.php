@@ -92,8 +92,10 @@ class NewsReviewPageTest extends TestCase
 
         // The image route's file cache goes to a temporary storage folder.
         $this->storage = sys_get_temp_dir() . '/news-review-test-' . getmypid() . '-' . uniqid();
-        mkdir($this->storage . '/app', 0777, true);
+        mkdir($this->storage . '/app/news-filter', 0777, true);
         $this->app->useStoragePath($this->storage);
+        // The news filter kept both items in review, so they show on the default tab.
+        file_put_contents($this->storage . '/app/news-filter/2026-12-16-1830.json', json_encode(['run' => '2026-12-16-1830', 'decisions' => [], 'kept' => [1, 2]]));
     }
 
     private string $storage;
@@ -555,6 +557,37 @@ class NewsReviewPageTest extends TestCase
     {
         Livewire::test(NewsReview::class)
             ->call('setOrder', 'new')->assertSet('order', 'new')->assertSeeHtml('Порядок: спершу нові')
-            ->call('setTab', 'review')->assertSet('tab', 'review')->assertSee('Lions return to Akagera');
+            ->call('setTab', 'filtered')->assertSet('tab', 'filtered')->assertSee('Lions return to Akagera')
+            ->call('setTab', 'nonsense')->assertSet('tab', 'filtered');
+    }
+
+    public function test_the_default_tab_shows_news_the_filter_kept_and_the_other_tab_the_rest(): void
+    {
+        DB::table('news')->insert([
+            ['id' => 5, 'status' => 3, 'platform' => 'FreeNews', 'language' => 'en', 'publish_title' => 'Not filtered yet', 'publish_content' => 'Text.'],
+            ['id' => 6, 'status' => 3, 'platform' => 'FreeNews', 'language' => 'en', 'publish_title' => 'Translated by hand', 'publish_content' => 'Text.'],
+            ['id' => 7, 'status' => 10, 'platform' => 'FreeNews', 'language' => 'en', 'publish_title' => 'Being processed', 'publish_content' => 'Text.'],
+        ]);
+        DB::table('news')->where('id', 6)->update(['is_translated' => true]);
+        // A later run kept #2 again and declined nothing new; a broken file is skipped.
+        file_put_contents($this->storage . '/app/news-filter/2026-12-17-1830.json', json_encode(['run' => '2026-12-17-1830', 'decisions' => ['4' => ['to' => 4]], 'kept' => ['2']]));
+        file_put_contents($this->storage . '/app/news-filter/broken.json', '{');
+
+        $ids = fn (string $html): array => preg_match_all('/data-news-review-card="(\d+)"/', $html, $m) ? array_map('intval', $m[1]) : [];
+
+        $page = Livewire::test(NewsReview::class)->assertSet('tab', 'filtered');
+        $this->assertSame([1, 2, 6, 7], $ids($page->html()));
+        $this->assertSame([5], $ids($page->call('setTab', 'unfiltered')->html()));
+        $this->assertSame([3], $ids($page->call('setTab', 'approved')->html()));
+
+        // An old link to the "review" tab opens the unfiltered news.
+        $this->assertSame([5], $ids(Livewire::withQueryParams(['tab' => 'review'])->test(NewsReview::class)->html()));
+
+        // Before the filter's first run nothing counts as filtered, and the empty tab points to the other one.
+        array_map('unlink', glob($this->storage . '/app/news-filter/*.json'));
+        DB::table('news')->where('id', 6)->update(['is_translated' => false]);
+        $page = Livewire::withQueryParams([])->test(NewsReview::class)->assertSet('tab', 'filtered');
+        $this->assertSame([7], $ids($page->html()));
+        $this->assertSame([1, 2, 5, 6], $ids($page->call('setTab', 'unfiltered')->html()));
     }
 }

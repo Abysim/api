@@ -63,6 +63,7 @@ and up to 10 `ids`, dry run first. Each call with `apply: true` sends the user a
 6. **Report**: counts and ids per step, kept items with titles, what was asked and answered, criteria.md changes.
 
 ## Gotchas
+- The admin page `/admin/news-review` opens on the news in `kept` (any run file): put every item judged keep there, not only the doubtful ones, or it stays in the "Не відфільтровані" tab.
 - The user works in the review bot at the same time. `apply.php` re-checks each row and skips anything that is
   no longer pending or that the user picked in the meantime.
 - Exit 137 means the script was killed (SIGKILL), most likely by the hosting process killer. Re-run the same
