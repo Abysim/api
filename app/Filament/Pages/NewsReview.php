@@ -76,9 +76,14 @@ class NewsReview extends Page
 
     protected static string $view = 'filament.pages.news-review';
 
-    /** review: items with a review message in the bot (in review or being processed); approved: approved items. */
+    /**
+     * filtered: items in review (or being processed) that the news-filter skill kept, or that the user already took
+     * up; unfiltered: the other items in review, which the filter has not seen yet; approved: approved items.
+     */
+    public const TABS = ['filtered', 'unfiltered', 'approved'];
+
     #[Url]
-    public string $tab = 'review';
+    public string $tab = 'filtered';
 
     /** old: oldest first, as in the bot's chat; new: newest first. */
     #[Url]
@@ -99,8 +104,14 @@ class NewsReview extends Page
 
     public function setTab(string $tab): void
     {
-        $this->tab = in_array($tab, ['review', 'approved'], true) ? $tab : 'review';
+        $this->tab = self::tab($tab);
         $this->resetPage();
+    }
+
+    /** A known tab; the old "review" tab (every item in review) is now split, and its unfiltered half keeps the name. */
+    public static function tab(string $tab): string
+    {
+        return in_array($tab, self::TABS, true) ? $tab : ($tab === 'review' ? 'unfiltered' : 'filtered');
     }
 
     public function setOrder(string $order): void
@@ -119,7 +130,59 @@ class NewsReview extends Page
 
     protected function query(?string $tab = null): Builder
     {
-        return News::query()->whereIn('status', self::statuses($tab ?? $this->tab));
+        $tab = self::tab($tab ?? $this->tab);
+        $query = News::query()->whereIn('status', self::statuses($tab));
+        if ($tab === 'approved') {
+            return $query;
+        }
+
+        $filtered = $this->filteredIds ??= self::filteredIds();
+
+        return $tab === 'filtered'
+            ? $query->whereIn('id', $filtered ?: [0])
+            : ($filtered ? $query->whereNotIn('id', $filtered) : $query);
+    }
+
+    /** @var int[]|null filteredIds() for this request. */
+    private ?array $filteredIds = null;
+
+    /**
+     * The items in review that count as filtered: ones the news-filter skill kept (the "kept" lists of its run files
+     * in storage/app/news-filter/, written by news_apply / apply.php), and ones the user already took up, which the
+     * skill leaves alone (cleaned, translated, auto-translating or being processed).
+     *
+     * @return int[]
+     */
+    public static function filteredIds(): array
+    {
+        $kept = self::keptIds();
+
+        return News::query()
+            ->whereIn('status', self::statuses('filtered'))
+            ->get(['id', 'status', 'is_content_cleaned', 'is_translated', 'is_auto'])
+            ->filter(fn (News $news): bool => isset($kept[$news->id])
+                || $news->status === NewsStatus::BEING_PROCESSED
+                || $news->is_content_cleaned || $news->is_translated || $news->is_auto)
+            ->pluck('id')
+            ->map(fn ($id): int => (int) $id)
+            ->values()
+            ->all();
+    }
+
+    /** @return array<int, true> every id in the "kept" lists of the news-filter run files */
+    public static function keptIds(): array
+    {
+        $kept = [];
+        foreach (glob(storage_path('app/news-filter/*.json')) ?: [] as $file) {
+            $data = json_decode((string) @file_get_contents($file), true);
+            foreach (is_array($data['kept'] ?? null) ? $data['kept'] : [] as $id) {
+                if (is_int($id) || ctype_digit((string) $id)) {
+                    $kept[(int) $id] = true;
+                }
+            }
+        }
+
+        return $kept;
     }
 
     protected function getItems(): LengthAwarePaginator
@@ -494,8 +557,10 @@ class NewsReview extends Page
     {
         return [
             'items' => $this->getItems(),
+            'tab' => self::tab($this->tab),
             'counts' => [
-                'review' => $this->query('review')->count(),
+                'filtered' => $this->query('filtered')->count(),
+                'unfiltered' => $this->query('unfiltered')->count(),
                 'approved' => $this->query('approved')->count(),
             ],
         ];
