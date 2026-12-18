@@ -255,9 +255,37 @@ class News extends Model
         return storage_path('app/public/news/' . $this->filename);
     }
 
+    /**
+     * The file name of an image uploaded on the news review page, when $url is that file's public address in
+     * storage/app/public/news and the file is there; null for any other address.
+     */
+    public static function localMediaFilename(?string $url): ?string
+    {
+        $prefix = rtrim(asset(Storage::url('news')), '/') . '/';
+        if (empty($url) || !str_starts_with($url, $prefix)) {
+            return null;
+        }
+
+        $name = substr($url, strlen($prefix));
+        if (!preg_match('/^[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/', $name)) {
+            return null;
+        }
+
+        return File::isFile(storage_path('app/public/news/' . $name)) ? $name : null;
+    }
+
     public function loadMediaFile(): void
     {
         if (empty($this->filename) && !empty($this->media)) {
+            // An uploaded image is already in the news folder: use it instead of downloading it from ourselves.
+            $local = self::localMediaFilename($this->media);
+            if ($local !== null) {
+                $this->filename = $local;
+                $this->save();
+
+                return;
+            }
+
             try {
                 $file = FileHelper::getUrl($this->media, true);
             } catch (Exception $e) {

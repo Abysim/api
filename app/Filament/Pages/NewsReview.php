@@ -7,6 +7,7 @@ use App\Mcp\Secrets;
 use App\Models\News;
 use App\Services\News\NewsReviewKeyboard;
 use Filament\Actions\Action;
+use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
@@ -14,8 +15,11 @@ use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\HtmlString;
 use Livewire\Attributes\Url;
+use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
 use Livewire\WithPagination;
 
 /**
@@ -40,6 +44,12 @@ class NewsReview extends Page
         . 'padding: 0.125rem 0.25rem;';
 
     /** Gap between the buttons of a row and between rows: wide enough that Decline and Off-topic aren't hit by mistake. */
+    /** Image types an upload may have, with the extension it is saved under. */
+    public const UPLOAD_TYPES = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
+
+    /** Telegram takes a photo by URL up to 5 MB. */
+    public const UPLOAD_MAX_KB = 5120;
+
     public const BUTTON_GAP = '0.625rem';
 
     /**
@@ -324,12 +334,26 @@ class NewsReview extends Page
                 // A Telegram file URL in media carries the bot token: show it masked.
                 return ['value' => ($news && $field) ? Secrets::scrub($news->{$field}) : null];
             })
-            ->form(fn (array $arguments): array => [
-                TextInput::make('value')
-                    ->hiddenLabel()
-                    ->required()
-                    ->maxLength(($arguments['field'] ?? null) === 'image' ? 1024 : 255),
-            ])
+            ->form(fn (array $arguments): array => ($arguments['field'] ?? null) === 'image'
+                ? [
+                    TextInput::make('value')
+                        ->label('Адреса зображення')
+                        ->requiredWithout('upload')
+                        ->maxLength(1024),
+                    FileUpload::make('upload')
+                        ->label('Або файл з пристрою')
+                        ->helperText('JPG, PNG або WebP до 5 МБ. Файл замінює адресу.')
+                        ->image()
+                        ->acceptedFileTypes(array_keys(self::UPLOAD_TYPES))
+                        ->maxSize(self::UPLOAD_MAX_KB)
+                        ->storeFiles(false),
+                ]
+                : [
+                    TextInput::make('value')
+                        ->hiddenLabel()
+                        ->required()
+                        ->maxLength(255),
+                ])
             ->action(function (array $data, array $arguments): void {
                 $id = (int) ($arguments['id'] ?? 0);
                 $field = $arguments['field'] ?? '';
@@ -340,7 +364,26 @@ class NewsReview extends Page
                     return;
                 }
 
-                if (Secrets::hasPlaceholder($data['value'])) {
+                $upload = $data['upload'] ?? null;
+                if (is_array($upload)) {
+                    $upload = reset($upload) ?: null;
+                }
+                if ($field === 'image' && $upload instanceof TemporaryUploadedFile) {
+                    $url = self::storeUpload($news, $upload);
+                    if ($url === null) {
+                        Notification::make()->title("#$id: не збережено")->body('Файл має бути зображенням JPG, PNG або WebP до 5 МБ.')->warning()->send();
+
+                        return;
+                    }
+
+                    $news->media = $url;
+                    $news->save();
+                    Notification::make()->title("#$id: збережено")->success()->send();
+
+                    return;
+                }
+
+                if (Secrets::hasPlaceholder($data['value'] ?? null)) {
                     Notification::make()->title("#$id: не збережено")->body('Адреса містить приховане значення. Вставте нову адресу повністю.')->warning()->send();
 
                     return;
@@ -350,6 +393,35 @@ class NewsReview extends Page
                 $news->save();
                 Notification::make()->title("#$id: збережено")->success()->send();
             });
+    }
+
+    /**
+     * Saves an image uploaded from the device in the news folder, where loadMediaFile() keeps downloaded ones, and
+     * returns its public address to set as media, as the bot sets a photo sent to it. A new name for each upload
+     * keeps the observer's delete of the old file away from the new one. Null when the file is not an allowed image.
+     */
+    public static function storeUpload(News $news, TemporaryUploadedFile $file): ?string
+    {
+        $contents = $file->get();
+        $file->delete();
+        if (!is_string($contents) || $contents === '' || strlen($contents) > self::UPLOAD_MAX_KB * 1024) {
+            return null;
+        }
+
+        $finfo = new \finfo(FILEINFO_MIME_TYPE);
+        $extension = self::UPLOAD_TYPES[$finfo->buffer($contents)] ?? null;
+        if ($extension === null) {
+            return null;
+        }
+
+        $name = $news->id . md5($contents) . '-u' . time() . '.' . $extension;
+        $dir = storage_path('app/public/news');
+        File::ensureDirectoryExists($dir);
+        if (!File::put($dir . '/' . $name, $contents)) {
+            return null;
+        }
+
+        return asset(Storage::url('news/' . $name));
     }
 
     public function analysisAction(): Action

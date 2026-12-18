@@ -10,6 +10,7 @@ use App\Http\Controllers\NewsController;
 use App\Models\News;
 use App\Models\User;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
@@ -153,6 +154,55 @@ class NewsReviewPageTest extends TestCase
             // Not on #1's keyboard: nothing is called.
             ->call('press', 1, 'approve')
             ->assertNotified('#1: кнопки «approve» вже немає');
+    }
+
+    public function test_image_can_be_uploaded_from_the_device(): void
+    {
+        Http::fake();
+        $args = ['id' => 1, 'field' => 'image', 'label' => '🛠️Image'];
+
+        Livewire::test(NewsReview::class)
+            ->callAction('edit', ['upload' => [UploadedFile::fake()->image('lion.jpg', 40, 30)]], $args)
+            ->assertHasNoActionErrors()
+            ->assertNotified('#1: збережено');
+
+        $news = News::find(1);
+        $prefix = rtrim(asset('storage/news'), '/') . '/';
+        $this->assertStringStartsWith($prefix, $news->media);
+        $name = substr($news->media, strlen($prefix));
+        $this->assertMatchesRegularExpression('/^1[0-9a-f]{32}-u\d+\.jpg$/', $name);
+        $this->assertFileExists($this->storage . '/app/public/news/' . $name);
+        $this->assertSame($name, News::localMediaFilename($news->media));
+
+        // The observer's reload takes the uploaded file as it is, without fetching our own address.
+        $news->loadMediaFile();
+        $this->assertSame($name, $news->fresh()->filename);
+        Http::assertNothingSent();
+        $this->assertStringContainsString('src="' . $news->getFileUrl() . '"', Livewire::test(NewsReview::class)->html());
+
+        // Other addresses are not taken for an uploaded file.
+        $this->assertNull(News::localMediaFilename('https://cdn.example.com/storage/news/' . $name));
+        $this->assertNull(News::localMediaFilename($prefix . '../../.env'));
+        $this->assertNull(News::localMediaFilename($prefix . 'missing.jpg'));
+    }
+
+    public function test_upload_that_is_not_an_image_is_refused(): void
+    {
+        $args = ['id' => 1, 'field' => 'image', 'label' => '🛠️Image'];
+
+        Livewire::test(NewsReview::class)
+            ->callAction('edit', ['upload' => [UploadedFile::fake()->createWithContent('lion.jpg', '<?php echo 1;')]], $args);
+
+        $this->assertSame('https://cdn.example.com/lion.jpg', News::find(1)->media);
+        $this->assertDirectoryDoesNotExist($this->storage . '/app/public/news');
+    }
+
+    public function test_title_edit_has_no_upload_field(): void
+    {
+        Livewire::test(NewsReview::class)
+            ->mountAction('edit', ['id' => 1, 'field' => 'title', 'label' => '🛠️Title'])
+            ->assertFormFieldExists('value', 'mountedActionForm')
+            ->assertFormFieldDoesNotExist('upload', 'mountedActionForm');
     }
 
     public function test_edit_buttons_set_the_field_like_the_bots_text_commands(): void
