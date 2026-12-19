@@ -258,6 +258,54 @@ class McpAdminToolsTest extends TestCase
         rmdir($dir);
     }
 
+    public function test_artisan_refuses_env_in_every_spelling_and_starts_nothing(): void
+    {
+        $dir = sys_get_temp_dir() . '/mcp-artisan-' . bin2hex(random_bytes(4));
+        $this->app->useStoragePath($dir);
+        $this->notes->shouldNotReceive('applied');
+
+        foreach ([
+            '--env=testing' => '--env=testing',
+            '--env testing' => '--env',
+            '--env' => '--env',
+            '--env=' => '--env=',
+            '-v --env=testing' => '--env=testing',
+            '--detect -- --env=testing' => '--env=testing',
+            "--dry-run\t--env  local" => '--env',
+        ] as $args => $token) {
+            BigCatsServer::tool(ArtisanTool::class, ['command' => 'flickr-photo:hash-backfill', 'args' => $args])
+                ->assertHasErrors(["the global option --env is refused ($token): it makes artisan load another .env file, with another configuration and database. Nothing was started; run the command without it."]);
+        }
+        $this->assertDirectoryDoesNotExist("$dir/app/mcp-artisan");
+    }
+
+    public function test_artisan_lets_other_options_through(): void
+    {
+        foreach ([[], ['-q'], ['-v', '-vvv', '-n', '--ansi', '--no-ansi', '-h', '-V'], ['--detect', '--dry-run', '--threshold=5'],
+            ['--since=2026-12-01', '--delay=5'], ['1', '1', 'uk', '0'], ['--since=--env=testing'], ['--environment=testing'], ['-env']] as $tokens) {
+            $this->assertNull(ArtisanTool::refusedOption($tokens), implode(' ', $tokens));
+        }
+        $this->assertSame('--env', ArtisanTool::refusedOption(['-v', '--env', 'testing']));
+        $this->assertSame('--env=x', ArtisanTool::refusedOption(['--', '--env=x']));
+
+        // A real start, with --help so the command itself does nothing.
+        $dir = sys_get_temp_dir() . '/mcp-artisan-' . bin2hex(random_bytes(4));
+        $this->app->useStoragePath($dir);
+        $this->notes->shouldReceive('applied')->once();
+        $response = BigCatsServer::tool(ArtisanTool::class, ['command' => 'flickr-photo:thumbnails', 'args' => '--help --no-ansi -n']);
+        $response->assertSee('"run":');
+        [$pidFile] = glob("$dir/app/mcp-artisan/*.pid");
+        $pid = (int) file_get_contents($pidFile);
+        for ($i = 0; $i < 100 && $pid > 0 && posix_kill($pid, 0); $i++) {
+            usleep(100000);
+        }
+        $this->assertSame('flickr-photo:thumbnails', file_get_contents(substr($pidFile, 0, -4) . '.cmd'));
+        array_map('unlink', glob("$dir/app/mcp-artisan/*"));
+        rmdir("$dir/app/mcp-artisan");
+        rmdir("$dir/app");
+        rmdir($dir);
+    }
+
     public function test_artisan_stops_a_run_and_refuses_a_second_live_one(): void
     {
         $dir = sys_get_temp_dir() . '/mcp-artisan-' . bin2hex(random_bytes(4));
