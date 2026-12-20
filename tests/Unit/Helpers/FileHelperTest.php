@@ -195,6 +195,74 @@ class FileHelperTest extends TestCase
         Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'vps.example'));
     }
 
+    public function test_vps_svg_goes_on_to_scraper(): void
+    {
+        $this->configureScrapers();
+        $svg = '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><script>alert(1)</script></svg>';
+        Http::fake([
+            'scraper.example/*' => Http::response('SCRAPED', 200),
+            'vps.example/*' => Http::response($svg, 200),
+            '*' => Http::response('forbidden', 403),
+        ]);
+
+        $this->assertSame('SCRAPED', FileHelper::getUrl('https://cdn.example.com/lion.jpg', true));
+        Http::assertSent(fn (Request $request) => str_contains($request->url(), 'vps.example'));
+    }
+
+    public function test_use_vps_false_skips_vps(): void
+    {
+        $this->configureScrapers();
+        Http::fake([
+            'scraper.example/*' => Http::response('SCRAPED', 200),
+            'vps.example/*' => Http::response(self::png(), 200),
+            '*' => Http::response('forbidden', 403),
+        ]);
+
+        $this->assertSame('SCRAPED', FileHelper::getUrl('https://cdn.example.com/lion.jpg', true, false));
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'vps.example'));
+    }
+
+    public function test_scraper_timeout_message_hides_the_key(): void
+    {
+        $this->configureScrapers();
+        \App\Mcp\Secrets::forget();
+        Http::fake([
+            'scraper.example/*' => fn (Request $request) => throw new \Illuminate\Http\Client\ConnectionException(
+                'cURL error 28: Operation timed out for ' . $request->url()
+            ),
+            'vps.example/*' => Http::response('busy', 503),
+            '*' => Http::response('forbidden', 403),
+        ]);
+
+        try {
+            FileHelper::getUrl('https://cdn.example.com/lion.jpg', true);
+            $this->fail('Expected an exception');
+        } catch (\Exception $e) {
+            $this->assertStringContainsString('timed out', $e->getMessage());
+            $this->assertStringNotContainsString('scraper-key-1234567890', $e->getMessage());
+        }
+        \App\Mcp\Secrets::forget();
+    }
+
+    public function test_scraper_error_body_hides_the_key(): void
+    {
+        $this->configureScrapers();
+        \App\Mcp\Secrets::forget();
+        Http::fake([
+            'scraper.example/*' => Http::response('Invalid request for api_key=scraper-key-1234567890', 500),
+            'vps.example/*' => Http::response('busy', 503),
+            '*' => Http::response('forbidden', 403),
+        ]);
+
+        try {
+            FileHelper::getUrl('https://cdn.example.com/lion.jpg', true);
+            $this->fail('Expected an exception');
+        } catch (\Exception $e) {
+            $this->assertStringNotContainsString('scraper-key-1234567890', $e->getMessage());
+        }
+        \App\Mcp\Secrets::forget();
+    }
+
     private function configureScrapers(): void
     {
         config([

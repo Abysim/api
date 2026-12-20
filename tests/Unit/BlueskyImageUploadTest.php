@@ -110,4 +110,39 @@ class BlueskyImageUploadTest extends TestCase
                 && !isset($request['record']['embed']);
         });
     }
+
+    public function test_vps_is_tried_only_on_the_first_read_attempt(): void
+    {
+        config([
+            'scraper.url' => 'https://scraper.example/',
+            'scraper.key' => 'scraper-key-1234567890',
+            'scraper.vps_url' => 'https://vps.example/scrape',
+            'scraper.vps_key' => 'vps-key-1234567890',
+        ]);
+        Http::fake([
+            'scraper.example/*' => Http::response('out of credits', 403),
+            'vps.example/*' => Http::response('<html>404</html>', 200),
+            '*' => Http::response('forbidden', 403),
+        ]);
+
+        $method = new ReflectionMethod(Bluesky::class, 'uploadImage');
+        $method->setAccessible(true);
+        try {
+            $method->invoke($this->bluesky(), 'https://cdn.example.com/lion.jpg');
+            $this->fail('Expected an exception');
+        } catch (Exception $e) {
+            $this->assertSame('Unsupported image type!', $e->getMessage());
+        }
+
+        $vps = 0;
+        $scraper = 0;
+        Http::assertSent(function ($request) use (&$vps, &$scraper) {
+            $vps += str_contains($request->url(), 'vps.example') ? 1 : 0;
+            $scraper += str_contains($request->url(), 'scraper.example') ? 1 : 0;
+
+            return true;
+        });
+        $this->assertSame(1, $vps);
+        $this->assertSame(5, $scraper);
+    }
 }

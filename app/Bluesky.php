@@ -7,6 +7,7 @@
 namespace App;
 
 use App\Helpers\FileHelper;
+use App\Mcp\Secrets;
 use App\Models\BlueskyConnection;
 use App\Models\Post;
 use DOMDocument;
@@ -311,15 +312,16 @@ class Bluesky extends Social
         $body = '';
         for ($i = 0; $i <= 4; $i++) {
             try {
-                $body = FileHelper::getUrl($image, true);
+                // The VPS scraper only on the first try, so retries don't add its 15 s timeout each time.
+                $body = FileHelper::getUrl($image, true, $i === 0);
                 break;
             } catch (Exception $e) {
                 if ($i == 4) {
                     continue;
                 }
 
-                Log::info('Image reading problem: ' . $e->getMessage());
-                sleep($i * $i);
+                Log::info('Image reading problem: ' . Secrets::scrub($e->getMessage()));
+                Sleep::for($i * $i)->seconds();
             }
         }
 
