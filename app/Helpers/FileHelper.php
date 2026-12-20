@@ -16,12 +16,14 @@ class FileHelper
     /**
      * @param string $url
      * @param bool $isBinary
+     * @param bool $useVps For binary fetches, try the VPS scraper before ScraperAPI. A caller that retries can
+     *                     pass false on later tries, so each retry doesn't add the VPS timeout again.
      *
      * @return string
      * @throws \InvalidArgumentException
      * @throws Exception
      */
-    public static function getUrl(string $url, bool $isBinary = false): string
+    public static function getUrl(string $url, bool $isBinary = false, bool $useVps = true): string
     {
         $scheme = parse_url($url, PHP_URL_SCHEME);
         if (!in_array($scheme, ['http', 'https', null], true)) {
@@ -47,9 +49,16 @@ class FileHelper
             Log::warning('Failed get URL without scraper: ' . $error);
 
             // A URL that carries a secret (the Telegram bot token in a file URL, a ?token= or key= value) never goes
-            // to ScraperAPI, a third-party service.
+            // to the VPS scraper (it would land in its logs) or to ScraperAPI, a third-party service.
             if (Secrets::scrub($url) !== $url) {
                 throw new Exception($error, 0);
+            }
+
+            if ($isBinary && $useVps) {
+                $body = self::getImageViaVps($url);
+                if ($body !== null) {
+                    return $body;
+                }
             }
 
             $params = [
@@ -62,14 +71,67 @@ class FileHelper
                 $params['binary_target'] = true;
             }
 
-            $res = Http::timeout(30)->get(config('scraper.url'), $params);
+            try {
+                $res = Http::timeout(30)->get(config('scraper.url'), $params);
+            } catch (Exception $e) {
+                // A timeout's message holds the request URL with the ScraperAPI key.
+                throw new Exception(Secrets::scrub($e->getMessage()), 0);
+            }
             Log::info('Response code: ' . $res->status());
             if ($res->status() >= 400) {
-                throw new Exception($res->body());
+                throw new Exception(Secrets::scrub($res->body()));
             }
         }
 
         return $res->body();
+    }
+
+    /** Image types taken from the VPS scraper: raster only, so an SVG (which can carry scripts) never gets in. */
+    private const VPS_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+
+    /**
+     * Fetches an image through our own VPS scraper in raw mode (curl-impersonate with a Chrome TLS fingerprint).
+     * The scraper doesn't pass on the source's HTTP status, so a 403/404 page arrives as 200 with HTML: only a
+     * non-empty body that is a raster image (VPS_IMAGE_TYPES) counts. Returns null on any failure (busy 503, error, not an image), so the
+     * caller goes on to the next step.
+     */
+    private static function getImageViaVps(string $url): ?string
+    {
+        $vpsUrl = config('scraper.vps_url');
+        $vpsKey = config('scraper.vps_key');
+        if (empty($vpsUrl) || empty($vpsKey)) {
+            return null;
+        }
+
+        try {
+            $res = Http::timeout(15)->get($vpsUrl, [
+                'api_key' => $vpsKey,
+                'url' => $url,
+                'raw' => 'true',
+            ]);
+        } catch (Exception $e) {
+            Log::warning('VPS scraper failed: ' . Secrets::scrub($e->getMessage()));
+
+            return null;
+        }
+
+        $body = $res->body();
+        if (!$res->successful() || $body === '') {
+            Log::warning('VPS scraper failed: HTTP ' . $res->status());
+
+            return null;
+        }
+
+        $mime = self::getMimeType($body);
+        if (!in_array($mime, self::VPS_IMAGE_TYPES, true)) {
+            Log::warning('VPS scraper returned ' . $mime . ', not a raster image');
+
+            return null;
+        }
+
+        Log::info('Got image via VPS scraper: ' . $mime);
+
+        return $body;
     }
 
     public static function getMimeType(string $file): string
