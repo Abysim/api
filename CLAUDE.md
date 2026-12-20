@@ -144,6 +144,7 @@ Pet project that supports other projects. Laravel 10 API application.
 - **Empty API keys** cause the step to be silently skipped
 - **`blocked_domains.json`** (`resources/json/news/blocked_domains.json`): domains skipped entirely during content extraction. E-commerce/fashion sites (eBay, Amazon, etc.) pass Google News keyword filters but waste 30-60s + memory on the 4-step extraction chain for zero useful content. Add new junk domains here when they appear in logs.
 - `FileHelper::getUrl()` is NOT used by `extractContent()` — it has its own inline chain. `FileHelper::getUrl()` is still used by other callers (e.g. GoogleNewsUrlDecoder)
+- **`FileHelper::getUrl()` chain**: direct request (4s) → for binary fetches only (`$isBinary`, the news media and Bluesky image uploads), the VPS scraper in raw mode (`scraper.vps_url`/`vps_key`, 15s, skipped when either is empty) → ScraperAPI (30s). The VPS doesn't pass on the source's status (a 403/404 page arrives as 200 HTML), so its reply counts only when the body is non-empty and `getMimeType()` says `image/*`; a 503 (busy, one request at a time) or any failure goes on to ScraperAPI. A URL that `Secrets::scrub()` would change (Telegram file URL with the bot token, `?token=`/`key=`) goes to neither.
 - **`news:clear-url-cache`** artisan command clears cached news URLs without flushing other cache entries
 
 ## Related Projects (local sibling directories)

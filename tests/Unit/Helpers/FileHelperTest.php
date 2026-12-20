@@ -58,7 +58,7 @@ class FileHelperTest extends TestCase
 
     public function test_url_with_secret_is_not_sent_to_scraper(): void
     {
-        config(['scraper.url' => 'https://scraper.example/', 'scraper.key' => 'scraper-key-1234567890']);
+        $this->configureScrapers();
         $token = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawX';
         $urls = [
             "https://api.telegram.org/file/bot{$token}/photos/file_1.jpg",
@@ -67,6 +67,7 @@ class FileHelperTest extends TestCase
         ];
         Http::fake([
             'scraper.example/*' => Http::response('SCRAPED', 200),
+            'vps.example/*' => Http::response(self::png(), 200),
             '*' => Http::response('not found', 404),
         ]);
 
@@ -80,6 +81,7 @@ class FileHelperTest extends TestCase
         }
 
         Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'scraper.example'));
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'vps.example'));
     }
 
     public function test_plain_url_still_falls_back_to_scraper(): void
@@ -92,5 +94,120 @@ class FileHelperTest extends TestCase
 
         $this->assertSame('SCRAPED', FileHelper::getUrl('https://news.example.com/article'));
         Http::assertSent(fn (Request $request) => str_contains($request->url(), 'scraper.example'));
+    }
+
+    public function test_binary_direct_success_skips_both_scrapers(): void
+    {
+        $this->configureScrapers();
+        Http::fake([
+            'scraper.example/*' => Http::response('SCRAPED', 200),
+            'vps.example/*' => Http::response(self::png(), 200),
+            '*' => Http::response('DIRECT', 200),
+        ]);
+
+        $this->assertSame('DIRECT', FileHelper::getUrl('https://cdn.example.com/lion.jpg', true));
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'vps.example'));
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'scraper.example'));
+    }
+
+    public function test_binary_falls_back_to_vps_image(): void
+    {
+        $this->configureScrapers();
+        Http::fake([
+            'scraper.example/*' => Http::response('SCRAPED', 200),
+            'vps.example/*' => Http::response(self::png(), 200, ['Content-Type' => 'application/octet-stream']),
+            '*' => Http::response('forbidden', 403),
+        ]);
+
+        $this->assertSame(self::png(), FileHelper::getUrl('https://live.staticflickr.com/1/2_b.jpg', true));
+        Http::assertSent(function (Request $request) {
+            return str_contains($request->url(), 'vps.example')
+                && $request['api_key'] === 'vps-key-1234567890'
+                && $request['url'] === 'https://live.staticflickr.com/1/2_b.jpg'
+                && $request['raw'] === 'true';
+        });
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'scraper.example'));
+    }
+
+    public function test_vps_html_page_goes_on_to_scraper(): void
+    {
+        $this->configureScrapers();
+        Http::fake([
+            'scraper.example/*' => Http::response('SCRAPED', 200),
+            'vps.example/*' => Http::response('<!DOCTYPE html><html><body>404 Not Found</body></html>', 200),
+            '*' => Http::response('forbidden', 403),
+        ]);
+
+        $this->assertSame('SCRAPED', FileHelper::getUrl('https://cdn.example.com/lion.jpg', true));
+        Http::assertSent(fn (Request $request) => str_contains($request->url(), 'vps.example'));
+        Http::assertSent(fn (Request $request) => str_contains($request->url(), 'scraper.example'));
+    }
+
+    public function test_vps_busy_goes_on_to_scraper(): void
+    {
+        $this->configureScrapers();
+        Http::fake([
+            'scraper.example/*' => Http::response('SCRAPED', 200),
+            'vps.example/*' => Http::response('busy', 503, ['Retry-After' => '10']),
+            '*' => Http::response('forbidden', 403),
+        ]);
+
+        $this->assertSame('SCRAPED', FileHelper::getUrl('https://cdn.example.com/lion.jpg', true));
+        Http::assertSent(fn (Request $request) => str_contains($request->url(), 'scraper.example'));
+    }
+
+    public function test_vps_empty_body_goes_on_to_scraper(): void
+    {
+        $this->configureScrapers();
+        Http::fake([
+            'scraper.example/*' => Http::response('SCRAPED', 200),
+            'vps.example/*' => Http::response('', 200),
+            '*' => Http::response('forbidden', 403),
+        ]);
+
+        $this->assertSame('SCRAPED', FileHelper::getUrl('https://cdn.example.com/lion.jpg', true));
+    }
+
+    public function test_text_fetch_does_not_use_vps(): void
+    {
+        $this->configureScrapers();
+        Http::fake([
+            'scraper.example/*' => Http::response('SCRAPED', 200),
+            'vps.example/*' => Http::response(self::png(), 200),
+            '*' => Http::response('forbidden', 403),
+        ]);
+
+        $this->assertSame('SCRAPED', FileHelper::getUrl('https://news.example.com/article'));
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'vps.example'));
+    }
+
+    public function test_vps_without_key_is_skipped(): void
+    {
+        $this->configureScrapers();
+        config(['scraper.vps_key' => '']);
+        Http::fake([
+            'scraper.example/*' => Http::response('SCRAPED', 200),
+            'vps.example/*' => Http::response(self::png(), 200),
+            '*' => Http::response('forbidden', 403),
+        ]);
+
+        $this->assertSame('SCRAPED', FileHelper::getUrl('https://cdn.example.com/lion.jpg', true));
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'vps.example'));
+    }
+
+    private function configureScrapers(): void
+    {
+        config([
+            'scraper.url' => 'https://scraper.example/',
+            'scraper.key' => 'scraper-key-1234567890',
+            'scraper.vps_url' => 'https://vps.example/scrape',
+            'scraper.vps_key' => 'vps-key-1234567890',
+        ]);
+    }
+
+    /** A 1x1 PNG, so getMimeType() sees a real image. */
+    private static function png(): string
+    {
+        return base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=');
     }
 }

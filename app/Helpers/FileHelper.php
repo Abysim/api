@@ -47,9 +47,16 @@ class FileHelper
             Log::warning('Failed get URL without scraper: ' . $error);
 
             // A URL that carries a secret (the Telegram bot token in a file URL, a ?token= or key= value) never goes
-            // to ScraperAPI, a third-party service.
+            // to the VPS scraper (it would land in its logs) or to ScraperAPI, a third-party service.
             if (Secrets::scrub($url) !== $url) {
                 throw new Exception($error, 0);
+            }
+
+            if ($isBinary) {
+                $body = self::getImageViaVps($url);
+                if ($body !== null) {
+                    return $body;
+                }
             }
 
             $params = [
@@ -70,6 +77,51 @@ class FileHelper
         }
 
         return $res->body();
+    }
+
+    /**
+     * Fetches an image through our own VPS scraper in raw mode (curl-impersonate with a Chrome TLS fingerprint).
+     * The scraper doesn't pass on the source's HTTP status, so a 403/404 page arrives as 200 with HTML: only a
+     * non-empty body that is an image counts. Returns null on any failure (busy 503, error, not an image), so the
+     * caller goes on to the next step.
+     */
+    private static function getImageViaVps(string $url): ?string
+    {
+        $vpsUrl = config('scraper.vps_url');
+        $vpsKey = config('scraper.vps_key');
+        if (empty($vpsUrl) || empty($vpsKey)) {
+            return null;
+        }
+
+        try {
+            $res = Http::timeout(15)->get($vpsUrl, [
+                'api_key' => $vpsKey,
+                'url' => $url,
+                'raw' => 'true',
+            ]);
+        } catch (Exception $e) {
+            Log::warning('VPS scraper failed: ' . Secrets::scrub($e->getMessage()));
+
+            return null;
+        }
+
+        $body = $res->body();
+        if (!$res->successful() || $body === '') {
+            Log::warning('VPS scraper failed: HTTP ' . $res->status());
+
+            return null;
+        }
+
+        $mime = self::getMimeType($body);
+        if (!str_starts_with($mime, 'image/')) {
+            Log::warning('VPS scraper returned ' . $mime . ', not an image');
+
+            return null;
+        }
+
+        Log::info('Got image via VPS scraper: ' . $mime);
+
+        return $body;
     }
 
     public static function getMimeType(string $file): string
