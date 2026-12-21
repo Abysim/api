@@ -55,6 +55,27 @@ abstract class BigCatsTool extends Tool
         }
     }
 
+    /**
+     * The tools/list entry. laravel/mcp lists a tool without arguments with "properties":{}, but the gateway on
+     * bot.abysim.com decodes the list into PHP arrays and writes {} back as [], and claude.ai leaves a tool whose
+     * properties are a JSON array out of the connector (admin_stats went missing). So empty properties and
+     * annotations are left out: {"type":"object"} is a complete schema for a tool that takes nothing, and it reads
+     * the same after any JSON round trip.
+     */
+    public function toArray(): array
+    {
+        $tool = parent::toArray();
+        $empty = fn ($v) => $v === [] || ($v instanceof \stdClass && get_object_vars($v) === []);
+        if (array_key_exists('properties', $tool['inputSchema'] ?? []) && $empty($tool['inputSchema']['properties'])) {
+            unset($tool['inputSchema']['properties']);
+        }
+        if (array_key_exists('annotations', $tool) && $empty($tool['annotations'])) {
+            unset($tool['annotations']);
+        }
+
+        return $tool;
+    }
+
     /** Response::json() escapes non-ASCII, which triples Ukrainian text. */
     protected function json(mixed $data): Response
     {
