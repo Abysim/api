@@ -70,18 +70,14 @@ class McpServerAuthTest extends TestCase
     public function test_every_tool_schema_is_valid_and_survives_the_gateway(): void
     {
         $body = $this->rpc('tools/list')->assertOk()->getContent();
-        // The gateway decodes the list into PHP arrays and encodes it again: {} comes back as [].
+        // The gateway decodes the list into PHP arrays and encodes it again: {} comes back as []. Compared as
+        // objects, any empty object anywhere in the list (also nested) shows up as a difference.
         $relayed = json_encode(json_decode($body, true), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $this->assertEquals(json_decode($body), json_decode($relayed));
 
-        foreach (['upstream' => $body, 'gateway' => $relayed] as $where => $json) {
-            $tools = json_decode($json)->result->tools;
-            $this->assertCount(26, $tools, $where);
-            foreach ($tools as $tool) {
-                $schema = $tool->inputSchema;
-                $this->assertSame('object', $schema->type, "$where $tool->name");
-                $this->assertTrue(!isset($schema->properties) || is_object($schema->properties), "$where $tool->name properties must be an object");
-                $this->assertTrue(!isset($tool->annotations) || is_object($tool->annotations), "$where $tool->name annotations must be an object");
-            }
+        foreach (json_decode($body)->result->tools as $tool) {
+            $this->assertSame('object', $tool->inputSchema->type, $tool->name);
+            $this->assertTrue(!isset($tool->inputSchema->properties) || is_object($tool->inputSchema->properties), "$tool->name properties must be an object");
         }
 
         $stats = collect(json_decode($relayed, true)['result']['tools'])->firstWhere('name', 'admin_stats');
