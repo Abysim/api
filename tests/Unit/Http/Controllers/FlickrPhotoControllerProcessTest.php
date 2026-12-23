@@ -6,6 +6,7 @@ use App\Enums\FlickrPhotoStatus;
 use App\Http\Controllers\FlickrPhotoController;
 use App\Http\Controllers\NewsController;
 use App\Models\FlickrPhoto;
+use GuzzleHttp\Psr7\Response;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\File;
@@ -13,6 +14,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use JeroenG\Flickr\FlickrLaravelFacade;
+use JeroenG\Flickr\Response as FlickrResponse;
 use Longman\TelegramBot\Entities\Message;
 use Longman\TelegramBot\Entities\ServerResponse;
 use Mockery;
@@ -58,6 +60,7 @@ class FlickrPhotoControllerProcessTest extends TestCase
             'filesystems.default' => 'local',
             'filesystems.disks.local.root' => $this->dir . '/storage/app',
             'telegram.admins' => '1',
+            'services.flickr.key' => 'test-key',
         ]);
 
         Schema::create('flickr_photos', function (Blueprint $t) {
@@ -105,19 +108,7 @@ class FlickrPhotoControllerProcessTest extends TestCase
                 throw $sizes;
             }
 
-            return new class($sizes) {
-                public array $sizes;
-
-                public function __construct(array $sizes)
-                {
-                    $this->sizes = ['size' => $sizes];
-                }
-
-                public function getStatus(): string
-                {
-                    return 'ok';
-                }
-            };
+            return new FlickrResponse(new Response(200, [], serialize(['stat' => 'ok', 'sizes' => ['size' => $sizes]])));
         });
 
         Log::spy();
