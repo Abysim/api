@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Bluesky;
 use App\Enums\FlickrPhotoStatus;
+use App\Mcp\Secrets;
 use App\Models\BlueskyConnection;
 use App\Models\ExcludedTag;
 use App\Models\FlickrPhoto;
@@ -12,6 +13,7 @@ use App\Services\BigCatsService;
 use DeepL\Translator;
 use Exception;
 use GuzzleHttp\Exception\ServerException;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
@@ -25,6 +27,7 @@ use JeroenG\Flickr\FlickrLaravelFacade;
 use Longman\TelegramBot\Entities\InlineKeyboard;
 use Longman\TelegramBot\Entities\Message;
 use Longman\TelegramBot\Request;
+use Throwable;
 
 /**
  * Class FlickrPhotoController
@@ -142,6 +145,9 @@ class FlickrPhotoController extends Controller
     private const LOAD_TIME = '16:00:00';
 
     public const DAILY_PUBLISH_COUNT_LIMIT = 4;
+
+    /** Largest sizes tried for one photo, so that a failure doesn't end in publishing a thumbnail. */
+    private const FILE_ATTEMPTS = 3;
 
     /**
      * @var string[];
@@ -275,9 +281,11 @@ class FlickrPhotoController extends Controller
     }
 
     /**
+     * @param int[] $skipIds photos that turned out to be unpublishable in this run
+     *
      * @return void
      */
-    private function publish(): void
+    private function publish(array $skipIds = []): void
     {
         $dailyPublishCount = $this->getDailyPublishCount();
         $now = now()->format('m-d H:i');
@@ -303,7 +311,7 @@ class FlickrPhotoController extends Controller
             $photosToPublish = FlickrPhoto::whereIn('status', [
                 FlickrPhotoStatus::APPROVED,
                 FlickrPhotoStatus::PENDING_REVIEW
-            ])->get()->all();
+            ])->whereNotIn('id', $skipIds)->get()->all();
 
             Log::info('Publish queue size: ' . count($photosToPublish));
 
@@ -321,7 +329,7 @@ class FlickrPhotoController extends Controller
                     }
                 }
 
-                $this->publishPhoto($photoToPublish);
+                $this->publishPhoto($photoToPublish, $skipIds);
             }
         }
     }
@@ -445,13 +453,14 @@ class FlickrPhotoController extends Controller
 
     /**
      * @param FlickrPhoto $model
+     * @param int[] $skipIds
      *
      * @return void
      */
-    private function publishPhoto(FlickrPhoto $model): void
+    private function publishPhoto(FlickrPhoto $model, array $skipIds = []): void
     {
         if (!$this->isPublishingAllowed($model)) {
-            $this->publish();
+            $this->publish([...$skipIds, $model->id]);
 
             return;
         }
@@ -525,72 +534,87 @@ class FlickrPhotoController extends Controller
     private function processPhotos(array $models): void
     {
         foreach ($models as $model) {
-            if (empty($model->url)) {
-                $this->loadPhotoInfo($model);
+            try {
+                $this->processPhoto($model);
+            } catch (Throwable $e) {
+                Log::error($model->id . ': Photo processing failed: ' . Secrets::scrub(trim($e->getMessage())));
+            }
+        }
+    }
+
+    /**
+     * @param FlickrPhoto $model
+     *
+     * @return void
+     */
+    private function processPhoto(FlickrPhoto $model): void
+    {
+        if (empty($model->url)) {
+            $this->loadPhotoInfo($model);
+        }
+
+        if (empty($model->status) || $model->status == FlickrPhotoStatus::CREATED) {
+            $this->excludeByTags($model);
+        }
+
+        $model->refresh();
+        if (
+            empty($model->status)
+            || $model->status == FlickrPhotoStatus::CREATED
+            || $model->status == FlickrPhotoStatus::PENDING_REVIEW
+        ) {
+            if (empty($model->filename) || empty($model->classification)) {
+                $this->loadPhotoFile($model);
             }
 
-            if (empty($model->status) || $model->status == FlickrPhotoStatus::CREATED) {
-                $this->excludeByTags($model);
+            if (empty($model->filename)) {
+                return;
             }
 
-            $model->refresh();
-            if (
-                empty($model->status)
-                || $model->status == FlickrPhotoStatus::CREATED
-                || $model->status == FlickrPhotoStatus::PENDING_REVIEW
-            ) {
-                if (empty($model->filename) || empty($model->classification)) {
-                    $this->loadPhotoFile($model);
+            if (empty($model->classification) || !empty($model->classification['filename'])) {
+                $this->classifyPhoto($model);
+            }
+
+            if (!empty($model->classification)) {
+                $rejected = true;
+                foreach ($model->classification as $classification) {
+                    if (isset(
+                        self::TAGS[strtolower(str_replace(' ', '', $classification['label']))]
+                    )) {
+                        $rejected = false;
+
+                        break;
+                    }
                 }
 
+                if ($rejected && $model->status != FlickrPhotoStatus::PENDING_REVIEW) {
+                    $this->rejectPhotoByClassification($model);
+                } else {
+                    if (empty($model->publish_tags)) {
+                        $this->preparePublishTags($model);
+                    }
+
+                    if (empty($model->publish_title)) {
+                        $this->preparePublishTitle($model);
+                    }
+                }
+
+                $duplicateResult = null;
+                if (empty($model->perceptual_hash)) {
+                    $duplicateResult = $this->checkDuplicate($model);
+                }
+
+                $model->refresh();
                 if (
-                    (empty($model->classification) || !empty($model->classification['filename']))
-                    && !empty($model->filename)
+                    empty($model->status)
+                    || $model->status == FlickrPhotoStatus::CREATED
+                    || $model->status == FlickrPhotoStatus::PENDING_REVIEW && empty($model->message_id)
                 ) {
-                    $this->classifyPhoto($model);
+                    $this->sendPhotoToReview($model);
                 }
 
-                if (!empty($model->classification)) {
-                    $rejected = true;
-                    foreach ($model->classification as $classification) {
-                        if (isset(
-                            self::TAGS[strtolower(str_replace(' ', '', $classification['label']))]
-                        )) {
-                            $rejected = false;
-
-                            break;
-                        }
-                    }
-
-                    if ($rejected && $model->status != FlickrPhotoStatus::PENDING_REVIEW) {
-                        $this->rejectPhotoByClassification($model);
-                    } else {
-                        if (empty($model->publish_tags)) {
-                            $this->preparePublishTags($model);
-                        }
-
-                        if (empty($model->publish_title)) {
-                            $this->preparePublishTitle($model);
-                        }
-                    }
-
-                    $duplicateResult = null;
-                    if (empty($model->perceptual_hash)) {
-                        $duplicateResult = $this->checkDuplicate($model);
-                    }
-
-                    $model->refresh();
-                    if (
-                        empty($model->status)
-                        || $model->status == FlickrPhotoStatus::CREATED
-                        || $model->status == FlickrPhotoStatus::PENDING_REVIEW && empty($model->message_id)
-                    ) {
-                        $this->sendPhotoToReview($model);
-                    }
-
-                    if ($duplicateResult && !$duplicateResult['won'] && !empty($model->message_id)) {
-                        $this->sendDuplicateReply($model, $duplicateResult['photo']);
-                    }
+                if ($duplicateResult && !$duplicateResult['won'] && !empty($model->message_id)) {
+                    $this->sendDuplicateReply($model, $duplicateResult['photo']);
                 }
             }
         }
@@ -879,64 +903,126 @@ class FlickrPhotoController extends Controller
     }
 
     /**
+     * Without a file the photo is left as it was, so the next run starts it over.
+     *
      * @param FlickrPhoto $model
      *
      * @return void
      */
     private function loadPhotoFile(FlickrPhoto $model): void
     {
-        if (empty($model->source_url) || empty($model->classification) || empty($model->thumbnail_url)) {
-            $sizesResponse = FlickrLaravelFacade::request('flickr.photos.getSizes', [
-                'photo_id' => $model->id,
-            ]);
+        $sizes = [];
+        if (
+            empty($model->filename)
+            || empty($model->source_url)
+            || empty($model->classification)
+            || empty($model->thumbnail_url)
+        ) {
+            $sizes = $this->loadPhotoSizes($model);
+        }
 
-            if ($sizesResponse->getStatus() == 'ok') {
-                for ($i = count($sizesResponse->sizes['size']) - 1; $i >= 0; $i--) {
-                    $size = $sizesResponse->sizes['size'][$i];
+        $sources = $this->fileSources($sizes);
+        if (empty($model->filename)) {
+            if (!$this->downloadPhoto($model, array_filter([$model->source_url, ...$sources]))) {
+                Log::error($model->id . ': Photo file not loaded, no available size!');
 
-                    if ($size['width'] < 2000 && $size['height'] < 2000 && empty($model->source_url)) {
-                        $model->source_url = $size['source'];
+                return;
+            }
+        } elseif (empty($model->source_url)) {
+            // The stored file may be a smaller size than the largest one, when that one was unavailable
+            $model->source_url = Arr::first($sources, fn ($source) => basename($source) == $model->filename)
+                ?? Arr::first($sources);
+        }
 
-                        if (!empty($model->classification)) {
-                            break;
-                        }
-                    }
-
-                    if ($size['width'] < 500 && $size['height'] < 500 && empty($model->classification)) {
-                        $model->classification = ['filename' => $this->processFileSouce($size['source'])];
-
-                        break;
-                    }
-                }
-
-                if (empty($model->thumbnail_url)) {
-                    $model->applyThumbnailFromSizes($sizesResponse->sizes['size']);
-                }
-
-                Log::info($model->id . ': Loaded photo sizes: ' . json_encode($sizesResponse->sizes));
+        if (empty($model->classification)) {
+            $source = Arr::last($sizes, fn ($size) => $size['width'] < 500 && $size['height'] < 500)['source'] ?? null;
+            $fileName = $this->processFileSource($model, $source);
+            if ($fileName) {
+                $model->classification = ['filename' => $fileName];
             }
         }
 
-        if (empty($model->filename) && !empty($model->source_url)) {
-            $model->filename = $this->processFileSouce($model->source_url);
+        if (empty($model->thumbnail_url)) {
+            $model->applyThumbnailFromSizes($sizes);
         }
+
         $model->save();
     }
 
     /**
-     * @param $source
+     * @param FlickrPhoto $model
      *
-     * @return false|string|null
+     * @return array[] from the smallest to the largest, as Flickr lists them
      */
-    private function processFileSouce($source)
+    private function loadPhotoSizes(FlickrPhoto $model): array
     {
-        if (!empty($source)) {
-            $sourceParts = explode('/', $source);
-            $fileName = end($sourceParts);
-            $path = Storage::putFileAs('public/flickr', $source, $fileName);
-            if ($path) {
+        $sizesResponse = FlickrLaravelFacade::request('flickr.photos.getSizes', [
+            'photo_id' => $model->id,
+        ]);
+
+        if ($sizesResponse->getStatus() != 'ok') {
+            return [];
+        }
+
+        Log::info($model->id . ': Loaded photo sizes: ' . json_encode($sizesResponse->sizes));
+
+        return $sizesResponse->sizes['size'];
+    }
+
+    /**
+     * @param array[] $sizes
+     *
+     * @return string[] addresses fit for the photo's file, the largest first
+     */
+    private function fileSources(array $sizes): array
+    {
+        $sizes = array_filter($sizes, fn ($size) => $size['width'] < 2000 && $size['height'] < 2000);
+
+        return array_column(array_reverse($sizes), 'source');
+    }
+
+    /**
+     * @param FlickrPhoto $model
+     * @param string[] $sources
+     *
+     * @return bool
+     */
+    private function downloadPhoto(FlickrPhoto $model, array $sources): bool
+    {
+        foreach (array_slice(array_unique($sources), 0, self::FILE_ATTEMPTS) as $source) {
+            $fileName = $this->processFileSource($model, $source);
+            if ($fileName) {
+                $model->filename = $fileName;
+                $model->source_url = $source;
+
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param FlickrPhoto $model
+     * @param string|null $source
+     *
+     * @return string|null
+     */
+    private function processFileSource(FlickrPhoto $model, ?string $source): ?string
+    {
+        if (empty($source)) {
+            return null;
+        }
+
+        $fileName = basename($source);
+        try {
+            // Flickr can list a size (often the original) and answer 403 for its file
+            if (Storage::putFileAs('public/flickr', $source, $fileName)) {
                 return $fileName;
             }
+            Log::warning($model->id . ': Photo size not saved: ' . $source);
+        } catch (Exception $e) {
+            Log::warning($model->id . ': Photo size unavailable: ' . trim($e->getMessage()));
         }
 
         return null;
@@ -1257,7 +1343,7 @@ class FlickrPhotoController extends Controller
             ]);
         }
 
-        $this->processPhotos([$model]);
+        $this->processPhoto($model);
     }
 
     /**
