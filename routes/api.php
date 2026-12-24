@@ -25,9 +25,11 @@ Route::middleware('auth:sanctum')->get('/user', function (Request $request) {
 
 Route::any('/bluesky', [BlueskyController::class, 'index']);
 
-Route::get('flickr-photo', [FlickrPhotoController::class, 'process']);
-
-Route::get('news', [NewsController::class, 'process']);
+// Start the hourly processing by hand, publishing included. The scheduler runs it as an artisan command, not here.
+Route::middleware('api.token:mcp')->group(function () {
+    Route::get('flickr-photo', [FlickrPhotoController::class, 'process']);
+    Route::get('news', [NewsController::class, 'process']);
+});
 
 // translation-QA workflow I/O (haiku agents call these; all verification is PHP-side).
 // Bearer-token guarded (TQA_API_TOKEN). {id} is numeric-only.

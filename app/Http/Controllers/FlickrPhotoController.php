@@ -15,6 +15,7 @@ use Exception;
 use GuzzleHttp\Exception\ServerException;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -24,9 +25,11 @@ use Intervention\Image\Laravel\Facades\Image;
 use Jenssegers\ImageHash\ImageHash;
 use Jenssegers\ImageHash\Implementations\PerceptualHash;
 use JeroenG\Flickr\FlickrLaravelFacade;
+use JeroenG\Flickr\Response as FlickrResponse;
 use Longman\TelegramBot\Entities\InlineKeyboard;
 use Longman\TelegramBot\Entities\Message;
 use Longman\TelegramBot\Request;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -149,6 +152,15 @@ class FlickrPhotoController extends Controller
     /** Largest sizes tried for one photo, so that a failure doesn't end in publishing a thumbnail. */
     private const FILE_ATTEMPTS = 3;
 
+    /** Runs without a file after which a new photo is given up (the host completes 13-24 runs a day). */
+    private const FILE_FAILURES_LIMIT = 48;
+
+    /** Flickr error codes about the photo itself: 1 deleted, 2 private. All others are about the API or the key. */
+    private const GONE_CODES = [1, 2];
+
+    /** The only addresses photo files are downloaded from; the last part becomes the name of a public file. */
+    private const FILE_ADDRESS = '~^https://([a-z0-9-]+\.)+staticflickr\.com/([\w-]+/)*[\w-]+\.(jpe?g|png|gif)$~iD';
+
     /**
      * @var string[];
      */
@@ -173,7 +185,11 @@ class FlickrPhotoController extends Controller
     public function process(): void
     {
         Log::info('Processing Flickr photos');
-        $this->publish();
+        try {
+            $this->publish();
+        } catch (Throwable $e) {
+            Log::error('Flickr photo publishing error: ' . $this->errorText($e));
+        }
 
         try {
             $newsController = app(NewsController::class);
@@ -343,12 +359,12 @@ class FlickrPhotoController extends Controller
     {
         $result = '';
         try {
-            $licenseResponse = FlickrLaravelFacade::request('flickr.photos.licenses.getLicenseHistory', [
+            $licenseResponse = $this->requestPhoto('flickr.photos.licenses.getLicenseHistory', [
                 'photo_id' => $model->id,
             ]);
 
             $dateChange = 0;
-            if ($licenseResponse->getStatus() == 'ok') {
+            if ($licenseResponse) {
                 Log::info($model->id . ': License history: ' . json_encode($licenseResponse->license_history));
 
                 foreach ($licenseResponse->license_history as $license) {
@@ -365,7 +381,7 @@ class FlickrPhotoController extends Controller
         } catch (ServerException $e) {
             $result = self::LICENSES[1];
 
-            Log::error($model->id . ': License history error: ' . $e->getMessage());
+            Log::error($model->id . ': License history error: ' . $this->errorText($e));
         }
 
         return $result;
@@ -537,7 +553,7 @@ class FlickrPhotoController extends Controller
             try {
                 $this->processPhoto($model);
             } catch (Throwable $e) {
-                Log::error($model->id . ': Photo processing failed: ' . Secrets::scrub(trim($e->getMessage())));
+                Log::error($model->id . ': Photo processing failed: ' . $this->errorText($e));
             }
         }
     }
@@ -551,6 +567,11 @@ class FlickrPhotoController extends Controller
     {
         if (empty($model->url)) {
             $this->loadPhotoInfo($model);
+            if (empty($model->url)) {
+                $this->countFileFailure($model);
+
+                return;
+            }
         }
 
         if (empty($model->status) || $model->status == FlickrPhotoStatus::CREATED) {
@@ -568,6 +589,8 @@ class FlickrPhotoController extends Controller
             }
 
             if (empty($model->filename)) {
+                $this->countFileFailure($model);
+
                 return;
             }
 
@@ -878,12 +901,12 @@ class FlickrPhotoController extends Controller
      */
     private function loadPhotoInfo(FlickrPhoto $model): void
     {
-        $infoResponse = FlickrLaravelFacade::request('flickr.photos.getInfo', [
+        $infoResponse = $this->requestPhoto('flickr.photos.getInfo', [
             'photo_id' => $model->id,
             'secret' => $model->secret,
         ]);
 
-        if ($infoResponse->getStatus() == 'ok') {
+        if ($infoResponse) {
             $model->owner_username = $infoResponse->photo['owner']['username'];
             $model->owner_realname = $infoResponse->photo['owner']['realname'];
             $model->description = $infoResponse->photo['description']['_content'];
@@ -923,7 +946,7 @@ class FlickrPhotoController extends Controller
 
         $sources = $this->fileSources($sizes);
         if (empty($model->filename)) {
-            if (!$this->downloadPhoto($model, array_filter([$model->source_url, ...$sources]))) {
+            if (!$this->downloadPhoto($model, $sources)) {
                 Log::error($model->id . ': Photo file not loaded, no available size!');
 
                 return;
@@ -936,9 +959,12 @@ class FlickrPhotoController extends Controller
 
         if (empty($model->classification)) {
             $source = Arr::last($sizes, fn ($size) => $size['width'] < 500 && $size['height'] < 500)['source'] ?? null;
-            $fileName = $this->processFileSource($model, $source);
-            if ($fileName) {
-                $model->classification = ['filename' => $fileName];
+            // classifyPhoto() deletes its small file, so it must not be the photo's own one
+            if ($source && basename($source) != $model->filename) {
+                $fileName = $this->processFileSource($model, $source);
+                if ($fileName) {
+                    $model->classification = ['filename' => $fileName];
+                }
             }
         }
 
@@ -952,21 +978,81 @@ class FlickrPhotoController extends Controller
     /**
      * @param FlickrPhoto $model
      *
-     * @return array[] from the smallest to the largest, as Flickr lists them
+     * @return array[] photo files from the smallest to the largest, as Flickr lists them; none for a gone photo
      */
     private function loadPhotoSizes(FlickrPhoto $model): array
     {
-        $sizesResponse = FlickrLaravelFacade::request('flickr.photos.getSizes', [
+        $sizesResponse = $this->requestPhoto('flickr.photos.getSizes', [
             'photo_id' => $model->id,
         ]);
 
-        if ($sizesResponse->getStatus() != 'ok') {
+        if (!$sizesResponse) {
             return [];
         }
 
         Log::info($model->id . ': Loaded photo sizes: ' . json_encode($sizesResponse->sizes));
 
-        return $sizesResponse->sizes['size'];
+        // Videos are listed too, with player pages and no sizes
+        return array_values(array_filter(
+            $sizesResponse->sizes['size'],
+            fn ($size) => is_numeric($size['width'] ?? null)
+                && is_numeric($size['height'] ?? null)
+                && preg_match(self::FILE_ADDRESS, $size['source'] ?? '')
+        ));
+    }
+
+    /**
+     * @param string $method
+     * @param array $params
+     *
+     * @return FlickrResponse|null null if the photo is gone from Flickr
+     * @throws RuntimeException if Flickr refuses for a reason that says nothing about the photo
+     */
+    private function requestPhoto(string $method, array $params): ?FlickrResponse
+    {
+        $response = FlickrLaravelFacade::request($method, $params);
+        if ($response->getStatus() == 'ok') {
+            return $response;
+        }
+
+        if (in_array((int) $response->code, self::GONE_CODES, true)) {
+            return null;
+        }
+
+        throw new RuntimeException("$method: $response->code $response->message");
+    }
+
+    /**
+     * Gives up a new photo that Flickr hasn't given for FILE_FAILURES_LIMIT runs. API errors don't get here.
+     *
+     * @param FlickrPhoto $model
+     *
+     * @return void
+     */
+    private function countFileFailure(FlickrPhoto $model): void
+    {
+        if (!empty($model->status) && $model->status != FlickrPhotoStatus::CREATED) {
+            return;
+        }
+
+        $key = 'flickr_photo_file_failures_' . $model->id;
+        Cache::add($key, 0, now()->addDays(30));
+        if (Cache::increment($key) >= self::FILE_FAILURES_LIMIT) {
+            $model->status = FlickrPhotoStatus::REMOVED_BY_AUTHOR;
+            $model->save();
+            Cache::forget($key);
+            Log::warning($model->id . ': No file after ' . self::FILE_FAILURES_LIMIT . ' runs, given up');
+        }
+    }
+
+    /**
+     * @param Throwable $e
+     *
+     * @return string one line, without secrets (a Guzzle message holds the address with the API key)
+     */
+    private function errorText(Throwable $e): string
+    {
+        return class_basename($e) . ': ' . Secrets::scrub(trim(preg_replace('/\s+/', ' ', $e->getMessage())));
     }
 
     /**
@@ -1004,25 +1090,23 @@ class FlickrPhotoController extends Controller
 
     /**
      * @param FlickrPhoto $model
-     * @param string|null $source
+     * @param string $source
      *
      * @return string|null
      */
-    private function processFileSource(FlickrPhoto $model, ?string $source): ?string
+    private function processFileSource(FlickrPhoto $model, string $source): ?string
     {
-        if (empty($source)) {
-            return null;
-        }
-
         $fileName = basename($source);
         try {
             // Flickr can list a size (often the original) and answer 403 for its file
-            if (Storage::putFileAs('public/flickr', $source, $fileName)) {
+            $path = Storage::putFileAs('public/flickr', $source, $fileName);
+            if ($path && @getimagesize(Storage::path($path))) {
                 return $fileName;
             }
-            Log::warning($model->id . ': Photo size not saved: ' . $source);
+            $path && Storage::delete($path);
+            Log::warning($model->id . ': Photo size not saved or not an image: ' . $source);
         } catch (Exception $e) {
-            Log::warning($model->id . ': Photo size unavailable: ' . trim($e->getMessage()));
+            Log::warning($model->id . ': Photo size unavailable: ' . $this->errorText($e));
         }
 
         return null;
