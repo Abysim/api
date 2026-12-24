@@ -379,50 +379,143 @@ class FlickrPhotoControllerProcessTest extends TestCase
             && !str_contains($message, 'flickr-test-key') && !str_contains($message, "\n"));
     }
 
-    public function test_new_photo_without_file_is_given_up_after_the_limit(): void
+    private function runWithNewPhotos(int ...$ids): void
     {
-        $this->sizes[1] = $this->photoSizes(1, ['o', 'h', 'b']);
-        $this->makePhoto(1);
-        $this->info = 1;
-        $this->makePhoto(2, ['url' => null]);
-        foreach ([1, 2] as $id) {
-            Cache::put("flickr_photo_file_failures_$id", 46);
-        }
-        $this->telegram->shouldReceive('sendMessage')->once()
-            ->withArgs(fn ($data) => str_contains($data['text'], 'https://www.flickr.com/photos/o/1/'));
-
-        foreach ([3, 4] as $id) {
-            $this->assertSame(2, FlickrPhoto::where('status', FlickrPhotoStatus::CREATED)->count());
-            // The run counts because it gets the file of this photo
+        foreach ($ids as $id) {
             $this->sizes[$id] = $this->photoSizes($id);
             $this->makePhoto($id);
-            (new FlickrPhotoController())->process();
         }
+        (new FlickrPhotoController())->process();
+    }
 
-        $this->assertSame(
-            [1, 2],
-            FlickrPhoto::where('status', FlickrPhotoStatus::REMOVED_BY_AUTHOR)->orderBy('id')->pluck('id')->all()
-        );
+    /** New photos whose files Flickr doesn't give, $count runs before. */
+    private function makePhotosWithoutFile(array $ids, int $count): void
+    {
+        foreach ($ids as $id) {
+            $this->sizes[$id] = $this->photoSizes($id, ['o', 'h', 'b']);
+            $this->makePhoto($id);
+            Cache::put("flickr_photo_file_failures_$id", $count, now()->addDays(30));
+        }
+    }
+
+    private function givenUpIds(): array
+    {
+        return FlickrPhoto::where('status', FlickrPhotoStatus::REMOVED_BY_AUTHOR)->orderBy('id')->pluck('id')->all();
+    }
+
+    private function telegramResponse(bool $isOk): ServerResponse
+    {
+        $response = Mockery::mock(ServerResponse::class);
+        $response->shouldReceive('isOk')->andReturn($isOk);
+        $response->shouldReceive('getDescription')->andReturn('Too Many Requests');
+
+        return $response;
+    }
+
+    public function test_new_photo_without_file_is_given_up_after_the_limit(): void
+    {
+        $this->makePhotosWithoutFile([1], 46);
+        $this->info = 1;
+        $this->makePhoto(2, ['url' => null]);
+        Cache::put('flickr_photo_file_failures_2', 46);
+        $this->telegram->shouldReceive('sendMessage')->once()->andReturn($this->telegramResponse(true))
+            ->withArgs(fn ($data) => str_ends_with(
+                $data['text'],
+                "runs: 2\nhttps://www.flickr.com/photos/o/1/\nhttps://www.flickr.com/photos/o/2/"
+            ));
+
+        $this->runWithNewPhotos(3, 4, 5);
+        $this->assertSame([], $this->givenUpIds());
+
+        $this->runWithNewPhotos(6, 7, 8);
+        $this->assertSame([1, 2], $this->givenUpIds());
+        $this->assertNull(Cache::get('flickr_photo_file_failures_1'));
     }
 
     public function test_runs_that_get_no_file_at_all_do_not_count_towards_the_limit(): void
     {
-        $this->sizes[1] = $this->photoSizes(1, ['o', 'h', 'b']);
+        $this->makePhotosWithoutFile([1, 2], 47);
         $this->sizes[2] = array_map(
             fn ($size) => ['source' => $size['source'] . '?new=1'] + $size,
             $this->photoSizes(2)
         );
-        foreach ([1, 2] as $id) {
-            $this->makePhoto($id);
-            Cache::put("flickr_photo_file_failures_$id", 47);
-        }
         $this->telegram->shouldNotReceive('sendMessage');
 
         (new FlickrPhotoController())->process();
 
-        $this->assertSame(2, FlickrPhoto::where('status', FlickrPhotoStatus::CREATED)->count());
+        $this->assertSame([], $this->givenUpIds());
         $this->assertSame(47, Cache::get('flickr_photo_file_failures_1'));
-        $this->assertLogged('warning', 'No photo file loaded in this run, photos without a file: 2');
+        $this->assertLogged('warning', 'Photos without a file: 2, loaded: 0, run not counted');
+    }
+
+    public function test_run_that_misses_as_many_files_as_it_gets_does_not_count_towards_the_limit(): void
+    {
+        $this->makePhotosWithoutFile([1, 2], 47);
+        $this->telegram->shouldNotReceive('sendMessage');
+
+        $this->runWithNewPhotos(3, 4);
+
+        $this->assertSame([], $this->givenUpIds());
+        $this->assertSame(47, Cache::get('flickr_photo_file_failures_1'));
+        $this->assertLogged('warning', 'Photos without a file: 2, loaded: 2, run not counted');
+    }
+
+    public function test_every_counted_run_renews_the_term_of_the_counter(): void
+    {
+        $this->makePhotosWithoutFile([1], 5);
+
+        $this->travel(29)->days();
+        $this->runWithNewPhotos(2, 3);
+        $this->travel(29)->days();
+        $this->runWithNewPhotos(4, 5);
+
+        $this->assertSame(7, Cache::get('flickr_photo_file_failures_1'));
+    }
+
+    public function test_status_changed_during_the_run_is_kept(): void
+    {
+        $this->makePhotosWithoutFile([1], 47);
+        $this->telegram->shouldNotReceive('sendMessage');
+        // Declined in the bot while the last photo of the run is processed
+        FlickrPhoto::updated(function (FlickrPhoto $photo) {
+            if ($photo->id == 3) {
+                FlickrPhoto::whereKey(1)->toBase()->update(['status' => FlickrPhotoStatus::REJECTED_MANUALLY->value]);
+            }
+        });
+
+        $this->runWithNewPhotos(2, 3);
+
+        $this->assertSame(FlickrPhotoStatus::REJECTED_MANUALLY, FlickrPhoto::find(1)->status);
+    }
+
+    public function test_error_on_one_photo_does_not_stop_the_count_and_the_note(): void
+    {
+        $this->makePhotosWithoutFile([1, 2, 3], 47);
+        FlickrPhoto::saving(function (FlickrPhoto $photo) {
+            if ($photo->id == 2 && $photo->status == FlickrPhotoStatus::REMOVED_BY_AUTHOR) {
+                throw new RuntimeException('Database is down');
+            }
+        });
+        $this->telegram->shouldReceive('sendMessage')->once()->andReturn($this->telegramResponse(false));
+
+        $this->runWithNewPhotos(4, 5, 6, 7);
+
+        $this->assertSame([1, 3], $this->givenUpIds());
+        $this->assertLogged('error', '2: File failure not counted: RuntimeException: Database is down');
+        $this->assertLogged('error', 'Given up photos not reported: Too Many Requests');
+    }
+
+    public function test_note_says_how_many_given_up_photos_it_leaves_out(): void
+    {
+        $this->makePhotosWithoutFile(range(1, 22), 47);
+        $this->telegram->shouldReceive('sendMessage')->once()->andReturn($this->telegramResponse(true))
+            ->withArgs(fn ($data) => str_contains($data['text'], 'runs: 22')
+                && str_contains($data['text'], '/o/20/') && !str_contains($data['text'], '/o/21/')
+                && str_ends_with($data['text'], '... and 2 more, see the log'));
+
+        $this->runWithNewPhotos(...range(101, 123));
+
+        $this->assertCount(22, $this->givenUpIds());
     }
 
     public function test_search_error_does_not_stop_the_photos_already_found(): void
@@ -452,11 +545,9 @@ class FlickrPhotoControllerProcessTest extends TestCase
         $this->makePhoto(1);
         $this->sizes[2] = $this->photoSizes(2, ['o', 'h', 'b']);
         $this->makePhoto(2, ['status' => FlickrPhotoStatus::PENDING_REVIEW, 'message_id' => 5, 'publish_tags' => '#лев']);
-        $this->sizes[3] = $this->photoSizes(3);
-        $this->makePhoto(3);
         $this->telegram->shouldReceive('sendMessage');
 
-        (new FlickrPhotoController())->process();
+        $this->runWithNewPhotos(3, 4, 5);
 
         $this->assertNull(Cache::get('flickr_photo_file_failures_1'));
         $this->assertNull(Cache::get('flickr_photo_file_failures_2'));
