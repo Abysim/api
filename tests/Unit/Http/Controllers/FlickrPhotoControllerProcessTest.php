@@ -9,9 +9,12 @@ use App\Models\FlickrPhoto;
 use GuzzleHttp\Exception\ServerException;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Database\Query\Grammars\SQLiteGrammar;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -51,6 +54,9 @@ class FlickrPhotoControllerProcessTest extends TestCase
 
     /** @var int|null Flickr error code for getInfo */
     private ?int $info = null;
+
+    /** @var Throwable|null error of the photo search */
+    private ?Throwable $search = null;
 
     private $news;
 
@@ -125,6 +131,7 @@ class FlickrPhotoControllerProcessTest extends TestCase
                 'flickr.photos.getSizes' => ['sizes', $this->sizes[$params['photo_id']]],
                 'flickr.photos.licenses.getLicenseHistory' => ['license_history', $this->license],
                 'flickr.photos.getInfo' => ['photo', $this->info],
+                'flickr.photos.search' => ['photos', $this->search],
             };
             if ($answer instanceof Throwable) {
                 throw $answer;
@@ -378,14 +385,65 @@ class FlickrPhotoControllerProcessTest extends TestCase
         $this->makePhoto(1);
         $this->info = 1;
         $this->makePhoto(2, ['url' => null]);
+        foreach ([1, 2] as $id) {
+            Cache::put("flickr_photo_file_failures_$id", 46);
+        }
+        $this->telegram->shouldReceive('sendMessage')->once()
+            ->withArgs(fn ($data) => str_contains($data['text'], 'https://www.flickr.com/photos/o/1/'));
 
-        for ($run = 1; $run < 48; $run++) {
+        foreach ([3, 4] as $id) {
+            $this->assertSame(2, FlickrPhoto::where('status', FlickrPhotoStatus::CREATED)->count());
+            // The run counts because it gets the file of this photo
+            $this->sizes[$id] = $this->photoSizes($id);
+            $this->makePhoto($id);
             (new FlickrPhotoController())->process();
         }
-        $this->assertSame(2, FlickrPhoto::where('status', FlickrPhotoStatus::CREATED)->count());
+
+        $this->assertSame(
+            [1, 2],
+            FlickrPhoto::where('status', FlickrPhotoStatus::REMOVED_BY_AUTHOR)->orderBy('id')->pluck('id')->all()
+        );
+    }
+
+    public function test_runs_that_get_no_file_at_all_do_not_count_towards_the_limit(): void
+    {
+        $this->sizes[1] = $this->photoSizes(1, ['o', 'h', 'b']);
+        $this->sizes[2] = array_map(
+            fn ($size) => ['source' => $size['source'] . '?new=1'] + $size,
+            $this->photoSizes(2)
+        );
+        foreach ([1, 2] as $id) {
+            $this->makePhoto($id);
+            Cache::put("flickr_photo_file_failures_$id", 47);
+        }
+        $this->telegram->shouldNotReceive('sendMessage');
 
         (new FlickrPhotoController())->process();
-        $this->assertSame(2, FlickrPhoto::where('status', FlickrPhotoStatus::REMOVED_BY_AUTHOR)->count());
+
+        $this->assertSame(2, FlickrPhoto::where('status', FlickrPhotoStatus::CREATED)->count());
+        $this->assertSame(47, Cache::get('flickr_photo_file_failures_1'));
+        $this->assertLogged('warning', 'No photo file loaded in this run, photos without a file: 2');
+    }
+
+    public function test_search_error_does_not_stop_the_photos_already_found(): void
+    {
+        Carbon::setTestNow('2026-12-23 17:00:00');
+        // The queue size query counts distinct pairs, which SQLite can't do
+        DB::connection()->setQueryGrammar(new class extends SQLiteGrammar {
+            public function compileSelect(Builder $query): string
+            {
+                return str_replace('"owner", "publish_tags"', '"owner" || "publish_tags"', parent::compileSelect($query));
+            }
+        });
+        $this->search = new RuntimeException("Too Many Requests: https://api.flickr.com/?api_key=flickr-test-key\nbody");
+        $this->sizes[1] = $this->photoSizes(1);
+        $this->makePhoto(1);
+
+        (new FlickrPhotoController())->process();
+
+        $this->assertSame(FlickrPhotoStatus::PENDING_REVIEW, FlickrPhoto::find(1)->status);
+        Log::shouldHaveReceived('error')->withArgs(fn ($message) => str_starts_with($message, 'Flickr photo search error: ')
+            && !str_contains($message, 'flickr-test-key') && !str_contains($message, "\n"));
     }
 
     public function test_api_errors_and_photos_in_review_do_not_count_towards_the_limit(): void
@@ -394,6 +452,8 @@ class FlickrPhotoControllerProcessTest extends TestCase
         $this->makePhoto(1);
         $this->sizes[2] = $this->photoSizes(2, ['o', 'h', 'b']);
         $this->makePhoto(2, ['status' => FlickrPhotoStatus::PENDING_REVIEW, 'message_id' => 5, 'publish_tags' => '#лев']);
+        $this->sizes[3] = $this->photoSizes(3);
+        $this->makePhoto(3);
         $this->telegram->shouldReceive('sendMessage');
 
         (new FlickrPhotoController())->process();

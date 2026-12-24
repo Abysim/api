@@ -152,7 +152,7 @@ class FlickrPhotoController extends Controller
     /** Largest sizes tried for one photo, so that a failure doesn't end in publishing a thumbnail. */
     private const FILE_ATTEMPTS = 3;
 
-    /** Runs without a file after which a new photo is given up (the host completes 13-24 runs a day). */
+    /** Runs without a file after which a new photo is given up; only runs that got a file of another photo count. */
     private const FILE_FAILURES_LIMIT = 48;
 
     /** Flickr error codes about the photo itself: 1 deleted, 2 private. All others are about the API or the key. */
@@ -166,6 +166,12 @@ class FlickrPhotoController extends Controller
      */
     private array $excludedTags = [];
     private ?ImageHash $imageHasher = null;
+
+    /** Whether this run has got any photo file from Flickr. */
+    private bool $isFileLoaded = false;
+
+    /** @var FlickrPhoto[] new photos left without a file in this run */
+    private array $photosWithoutFile = [];
 
     /**
      * @return string[]
@@ -206,7 +212,11 @@ class FlickrPhotoController extends Controller
             ])->distinct('owner', 'publish_tags')->count();
             Log::info('Queue size: ' . $queueSize);
 
-            $models = $this->loadPhotos($queueSize <= self::DAILY_PUBLISH_COUNT_LIMIT);
+            try {
+                $models = $this->loadPhotos($queueSize <= self::DAILY_PUBLISH_COUNT_LIMIT);
+            } catch (Throwable $e) {
+                Log::error('Flickr photo search error: ' . $this->errorText($e));
+            }
         }
 
         foreach (FlickrPhoto::query()->whereIn('status', [
@@ -217,6 +227,11 @@ class FlickrPhotoController extends Controller
         }
 
         $this->processPhotos($models);
+        try {
+            $this->countFileFailures();
+        } catch (Throwable $e) {
+            Log::error('Flickr file failures not counted: ' . $this->errorText($e));
+        }
 
         $this->deletePhotoFiles();
     }
@@ -568,7 +583,7 @@ class FlickrPhotoController extends Controller
         if (empty($model->url)) {
             $this->loadPhotoInfo($model);
             if (empty($model->url)) {
-                $this->countFileFailure($model);
+                $this->photosWithoutFile[] = $model;
 
                 return;
             }
@@ -589,7 +604,7 @@ class FlickrPhotoController extends Controller
             }
 
             if (empty($model->filename)) {
-                $this->countFileFailure($model);
+                $this->photosWithoutFile[] = $model;
 
                 return;
             }
@@ -1023,25 +1038,48 @@ class FlickrPhotoController extends Controller
     }
 
     /**
-     * Gives up a new photo that Flickr hasn't given for FILE_FAILURES_LIMIT runs. API errors don't get here.
-     *
-     * @param FlickrPhoto $model
+     * Gives up new photos that Flickr hasn't given for FILE_FAILURES_LIMIT runs. A run without any file says nothing
+     * about the photos (Flickr's file host, the folder or the PHP settings can be the reason), so it isn't counted.
      *
      * @return void
      */
-    private function countFileFailure(FlickrPhoto $model): void
+    private function countFileFailures(): void
     {
-        if (!empty($model->status) && $model->status != FlickrPhotoStatus::CREATED) {
+        $photos = array_filter(
+            $this->photosWithoutFile,
+            fn ($model) => empty($model->status) || $model->status == FlickrPhotoStatus::CREATED
+        );
+        $this->photosWithoutFile = [];
+        if (!$photos) {
             return;
         }
 
-        $key = 'flickr_photo_file_failures_' . $model->id;
-        Cache::add($key, 0, now()->addDays(30));
-        if (Cache::increment($key) >= self::FILE_FAILURES_LIMIT) {
-            $model->status = FlickrPhotoStatus::REMOVED_BY_AUTHOR;
-            $model->save();
-            Cache::forget($key);
-            Log::warning($model->id . ': No file after ' . self::FILE_FAILURES_LIMIT . ' runs, given up');
+        if (!$this->isFileLoaded) {
+            Log::warning('No photo file loaded in this run, photos without a file: ' . count($photos));
+
+            return;
+        }
+
+        $givenUp = [];
+        foreach ($photos as $model) {
+            $key = 'flickr_photo_file_failures_' . $model->id;
+            Cache::add($key, 0, now()->addDays(30));
+            if (Cache::increment($key) >= self::FILE_FAILURES_LIMIT) {
+                $model->status = FlickrPhotoStatus::REMOVED_BY_AUTHOR;
+                $model->save();
+                Cache::forget($key);
+                Log::warning($model->id . ': No file after ' . self::FILE_FAILURES_LIMIT . ' runs, given up');
+                $givenUp[] = $model->url ?: $model->id;
+            }
+        }
+
+        if ($givenUp) {
+            Request::sendMessage([
+                'chat_id' => explode(',', config('telegram.admins'))[0],
+                'text' => 'Flickr photos given up, no file after ' . self::FILE_FAILURES_LIMIT . ' runs: '
+                    . count($givenUp) . "\n" . implode("\n", array_slice($givenUp, 0, 20)),
+                'disable_web_page_preview' => true,
+            ]);
         }
     }
 
@@ -1080,6 +1118,7 @@ class FlickrPhotoController extends Controller
             if ($fileName) {
                 $model->filename = $fileName;
                 $model->source_url = $source;
+                $this->isFileLoaded = true;
 
                 return true;
             }
