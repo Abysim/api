@@ -330,12 +330,14 @@ class GoogleNewsUrlDecoder
         // Match the header variant and use the corresponding end delimiter.
         $header = '["garturlres","';
         $endDelimiter = '",';
+        $jsonLevels = 1;
         $pos = strpos($body, $header);
 
         if ($pos === false) {
-            // Try escaped variant: [\"garturlres\",\"...\",
+            // Try escaped variant: [\"garturlres\",\"...\", (JSON inside a JSON string: what Google sends now)
             $header = '[\"garturlres\",\"';
             $endDelimiter = '\",';
+            $jsonLevels = 2;
             $pos = strpos($body, $header);
         }
 
@@ -354,8 +356,11 @@ class GoogleNewsUrlDecoder
 
         $url = substr($start, 0, $endQuote);
 
-        // URL was extracted from inside a JSON string — decode unicode escapes (\u003d → =, \u0026 → &)
-        $url = json_decode('"' . $url . '"') ?? $url;
+        // Decode the unicode escapes once per JSON level: \u003d → =, and in the escaped variant \\u003d → \u003d → =.
+        // One pass there leaves a literal \u003d in the address: the page often doesn't open and the site refuses the news.
+        for ($level = 0; $level < $jsonLevels; $level++) {
+            $url = json_decode('"' . $url . '"') ?? $url;
+        }
 
         if (str_starts_with($url, 'http://') || str_starts_with($url, 'https://')) {
             return $url;
