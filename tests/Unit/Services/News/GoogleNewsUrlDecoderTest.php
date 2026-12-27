@@ -146,6 +146,44 @@ class GoogleNewsUrlDecoderTest extends TestCase
         $this->assertSame('https://www.reuters.com/world/escaped-article', $result);
     }
 
+    public function test_decode_batchexecute_unescapes_query_string_in_nested_json(): void
+    {
+        $articleId = 'AU_yqLQueryString';
+        $articleUrl = 'https://example.com/story.php?storyid=20873&lang=en';
+
+        Http::fake([
+            'news.google.com/articles/*' => Http::response(
+                $this->articlePageHtml($articleId, '1234567890', 'SigABC'),
+                200
+            ),
+            'news.google.com/_/*' => Http::response($this->batchexecuteResponseNested($articleUrl), 200),
+        ]);
+
+        $result = $this->decoder->decode('https://news.google.com/rss/articles/' . $articleId);
+
+        $this->assertSame($articleUrl, $result);
+    }
+
+    public function test_decode_batchexecute_unescapes_query_string_in_plain_json(): void
+    {
+        $articleId = 'AU_yqLPlainJson';
+
+        Http::fake([
+            'news.google.com/articles/*' => Http::response(
+                $this->articlePageHtml($articleId, '1234567890', 'SigABC'),
+                200
+            ),
+            'news.google.com/_/*' => Http::response(
+                '["garturlres","https://example.com/story.php?storyid\u003d20873\u0026lang\u003den",1]',
+                200
+            ),
+        ]);
+
+        $result = $this->decoder->decode('https://news.google.com/rss/articles/' . $articleId);
+
+        $this->assertSame('https://example.com/story.php?storyid=20873&lang=en', $result);
+    }
+
     public function test_decode_falls_back_to_rss_articles_path_when_articles_fails(): void
     {
         $articleId = 'AU_yqLFallbackTest';
@@ -398,5 +436,16 @@ class GoogleNewsUrlDecoderTest extends TestCase
     {
         return ')]}\'' . "\n\n" .
             '[[["wrb.fr","Fbv4je","[\\"garturlres\\",\\"' . $url . '\\",1]",null,null,null,"generic"]]]';
+    }
+
+    /** The answer as Google builds it: "=" and "&" escaped in the inner JSON, which the outer JSON escapes again. */
+    private function batchexecuteResponseNested(string $url): string
+    {
+        $inner = '["garturlres","' . strtr($url, ['=' => '\u003d', '&' => '\u0026']) . '",1]';
+
+        return ')]}\'' . "\n\n" . json_encode(
+            [['wrb.fr', 'Fbv4je', $inner, null, null, null, 'generic']],
+            JSON_UNESCAPED_SLASHES
+        );
     }
 }
