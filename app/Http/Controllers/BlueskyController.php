@@ -21,11 +21,18 @@ class BlueskyController extends Controller
     {
         Log::info('Request:' . json_encode($request->all()));
 
-        /** @var BlueskyConnection $connection */
-        $connection = BlueskyConnection::query()
-            ->where('handle', '=', $request->handle)
-            ->where('secret', '=', $request->secret)
-            ->first();
+        // Both values are text; a JSON body may carry one made of digits as a number.
+        [$handle, $secret] = array_map(
+            static fn ($value) => is_int($value) ? (string) $value : $value,
+            [$request->handle, $request->secret]
+        );
+
+        /** @var BlueskyConnection|null $connection */
+        $connection = is_string($handle) && is_string($secret)
+            ? BlueskyConnection::query()->where('handle', '=', $handle)->get()->first(
+                static fn (BlueskyConnection $c) => (string) $c->secret !== '' && hash_equals((string) $c->secret, $secret)
+            )
+            : null;
 
         if ($connection) {
             $bluesky = new Bluesky($connection);

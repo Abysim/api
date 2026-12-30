@@ -39,12 +39,12 @@ Route::get('login', ['as' => 'fediverse.login', static function () {
                 'response_type' => 'code'
             ]));
         }
-    } catch (Exception $e) {
+    } catch (Throwable $e) {
         Log::error('Fediverse login error: ' . $e->getMessage());
-        return $e->getMessage();
+        return 'Something went wrong while signing you up! The details are in the log.';
     }
 
-    Log::error('Fediverse login error: ' . json_encode($apps));
+    Log::error('Fediverse login error: HTTP ' . $apps->status() . ' ' . json_encode(Str::limit($apps->body(), 300), JSON_UNESCAPED_UNICODE));
     return 'Something went wrong while signing you up!';
 }]);
 
@@ -66,17 +66,20 @@ Route::get('callback', ['as' => 'fediverse.callback', static function () {
             ]);
 
             if (!isset($token['access_token'])) {
+                Log::error('Fediverse login error: HTTP ' . $token->status() . ' ' . json_encode(Str::limit($token->body(), 300), JSON_UNESCAPED_UNICODE));
+
                 return 'We could not log you in on Fediverse.';
             }
 
             // use new tokens
             $credentials = Http::withToken($token['access_token'])->get($url . 'api/v1/accounts/verify_credentials');
-        } catch (Exception $e) {
-            Log::error('Fediverse login error: ' . $e->getMessage());
-            return $e->getMessage();
-        }
 
-        if (!empty($credentials) && !isset($credentials['error'])) {
+            if (isset($credentials['error'])) {
+                Log::error('Fediverse login error: ' . json_encode($credentials['error'], JSON_UNESCAPED_UNICODE));
+
+                return 'Something went wrong while signing you up! The details are in the log.';
+            }
+
             $connection = FediverseConnection::updateOrCreate(
                 ['account_id' => $credentials['id'], 'url' => $url, 'cat' => Session::get('fediverse_cat')],
                 [
@@ -90,8 +93,9 @@ Route::get('callback', ['as' => 'fediverse.callback', static function () {
             Log::info('Fediverse connection: ' . json_encode($connection->getAttributes()));
 
             return 'Congrats! You\'ve successfully signed in!';
-        } elseif (!empty($credentials)) {
-            return $credentials['error'];
+        } catch (Throwable $e) {
+            Log::error('Fediverse login error: ' . $e->getMessage());
+            return 'Something went wrong while signing you up! The details are in the log.';
         }
     }
 
