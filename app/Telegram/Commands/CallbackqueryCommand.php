@@ -42,6 +42,12 @@ class CallbackqueryCommand extends SystemCommand
     {
         // Callback query data can be fetched and handled accordingly.
         $callbackQuery = $this->getCallbackQuery();
+
+        // The buttons are the admins' own; an empty answer only stops the button's spinner.
+        if (!$this->telegram->isAdmin()) {
+            return $callbackQuery->answer();
+        }
+
         $callbackData  = $callbackQuery->getData();
         $message = $callbackQuery->getMessage();
 
