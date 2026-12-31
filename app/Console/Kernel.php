@@ -13,6 +13,9 @@ class Kernel extends ConsoleKernel
     protected function schedule(Schedule $schedule): void
     {
         $schedule->command('telegram:custom-fetch')->runInBackground()->everyMinute();
+        // In the foreground and before flickr-photo: the news publishing there looks at the last published photo.
+        // No withoutOverlapping(): a killed run would hold the lock, and with it the photos, for a day.
+        $schedule->command('flickr-photo:publish')->hourly();
         $schedule->command('flickr-photo')->withoutOverlapping()->runInBackground()->hourly();
         $schedule->command('queue:work-dynamic --max-workers=6 --max-time=55')->runInBackground()->everyMinute();
         $schedule->command('news:resume-orphaned')->everyFiveMinutes()->withoutOverlapping();

@@ -19,14 +19,13 @@ class FlickrPhotoCommand extends Command
      *
      * @var string
      */
-    protected $description = 'Process Flickr photo posting';
+    protected $description = 'Load news and process Flickr photos (publishing is flickr-photo:publish)';
 
     /**
      * Execute the console command.
      */
     public function handle()
     {
-        $controller = new FlickrPhotoController();
-        $controller->process();
+        app(FlickrPhotoController::class)->process(false);
     }
 }

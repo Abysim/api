@@ -186,18 +186,33 @@ class FlickrPhotoController extends Controller
     }
 
     /**
+     * Publishes the next photo if it is time for one. The scheduler runs it as its own command (flickr-photo:publish),
+     * so that a news loading that is longer than an hour doesn't skip the next hour's photo.
+     *
      * @return void
      */
-    public function process(): void
+    public function publishNext(): void
+    {
+        try {
+            $this->publish();
+        } catch (Throwable $e) {
+            Log::error('Flickr photo publishing error: ' . $this->errorText($e));
+        }
+    }
+
+    /**
+     * @param bool $publish whether to publish a photo first
+     *
+     * @return void
+     */
+    public function process(bool $publish = true): void
     {
         Log::info('Processing Flickr photos');
         $this->loadedFilesCount = 0;
         $this->photosWithoutFile = [];
 
-        try {
-            $this->publish();
-        } catch (Throwable $e) {
-            Log::error('Flickr photo publishing error: ' . $this->errorText($e));
+        if ($publish) {
+            $this->publishNext();
         }
 
         try {
