@@ -1,17 +1,12 @@
 {
-  "permissions": {
-    "allow": [
-      "mcp__API__news_translation_save"
-    ]
-  },
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "mcp__API__news_action",
+        "matcher": "mcp__.*",
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/allow-news-publish.mjs\"",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard-mcp-tools.mjs\"",
             "timeout": 10
           }
         ]

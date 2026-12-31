@@ -371,9 +371,21 @@ class NewsReviewPageTest extends TestCase
         $this->assertStringContainsString('href="https://evil.example/a&quot;onmouseover=&quot;alert(1)"', $html);
         $this->assertStringNotContainsString('javascript:', $html);
         $this->assertStringNotContainsString('alert(2)', $html);
+        // Once in the source link and once in the 🔗Original button, which Filament escapes itself.
+        $this->assertSame(2, substr_count($html, 'href="https://evil.example/a&quot;onmouseover=&quot;alert(1)"'));
         // #2's 🔗Original is left out; its source shows as text.
         $this->assertSame(1, substr_count($html, 'data-action="url"'));
         $this->assertStringContainsString('Укрінформ', $html);
+    }
+
+    public function test_an_address_with_several_parameters_opens_as_it_is(): void
+    {
+        DB::table('news')->where('id', 1)->update(['link' => 'https://news.example/view?id=5&lang=en']);
+
+        $html = Livewire::test(NewsReview::class)->html();
+
+        $this->assertSame(2, substr_count($html, 'href="https://news.example/view?id=5&amp;lang=en"'));
+        $this->assertStringNotContainsString('&amp;amp;', $html);
     }
 
     public function test_the_bot_token_never_reaches_the_page(): void

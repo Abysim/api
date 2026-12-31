@@ -3,6 +3,7 @@
 namespace Tests\Unit\Mcp;
 
 use App\Mcp\McpNotifier;
+use App\Mcp\Secrets;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -36,6 +37,7 @@ class McpNotifierTest extends TestCase
 
     protected function tearDown(): void
     {
+        Secrets::forget();
         Mockery::close();
         parent::tearDown();
     }
@@ -216,5 +218,22 @@ class McpNotifierTest extends TestCase
         $throwing->shouldReceive('sendMessage')->andThrow(new RuntimeException('no bot'));
         $throwing->item('photo_action', 'photo #5 approve', 77);
         $this->addToAssertionCount(1);
+    }
+
+    public function test_a_failed_requests_address_is_sent_without_its_key(): void
+    {
+        config(['services.ifttt.webhook_key' => 'ifttt-secret-key-0123456789']);
+        Secrets::forget();
+        DB::table('news')->insert(['id' => 7, 'message_id' => 700]);
+        $error = 'cURL error 28 for https://maker.ifttt.com/trigger/news/with/key/ifttt-secret-key-0123456789'
+            . ' and https://api.telegram.org/file/bot123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456789/photos/file_1.jpg';
+
+        $this->notifier()->applied('news_apply', 'r1', ["#7 error: $error"], McpNotifier::NEWS);
+        $this->notifier()->item('news_action', $error, 700);
+
+        $sent = implode("\n", array_column($this->sent, 'text'));
+        $this->assertSame(2, substr_count($sent, 'cURL error 28'));
+        $this->assertStringNotContainsString('ifttt-secret-key', $sent);
+        $this->assertStringNotContainsString('ABCdef', $sent);
     }
 }

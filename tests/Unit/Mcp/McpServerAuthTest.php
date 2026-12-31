@@ -12,6 +12,12 @@ class McpServerAuthTest extends TestCase
         config(['services.mcp.token' => 'secret-mcp-token']);
     }
 
+    protected function tearDown(): void
+    {
+        \App\Mcp\Secrets::forget();
+        parent::tearDown();
+    }
+
     private function rpc(string $method, array $params = [], ?string $token = 'secret-mcp-token'): \Illuminate\Testing\TestResponse
     {
         return $this->postJson('/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => $method, 'params' => $params], [
@@ -83,5 +89,26 @@ class McpServerAuthTest extends TestCase
         $stats = collect(json_decode($relayed, true)['result']['tools'])->firstWhere('name', 'admin_stats');
         $this->assertSame(['type' => 'object'], $stats['inputSchema']);
         $this->assertTrue($stats['annotations']['readOnlyHint']);
+    }
+
+    /** An error a tool doesn't catch reaches the caller without keys, whatever APP_DEBUG is. */
+    public function test_an_uncaught_error_reaches_the_caller_without_secrets(): void
+    {
+        config(['services.ifttt.webhook_key' => 'ifttt-secret-key-0123456789']);
+        \App\Mcp\Secrets::forget();
+        $this->app->bind(\App\Services\News\NewsFilterService::class, function () {
+            throw new \RuntimeException('cURL error 28 for https://maker.ifttt.com/trigger/news/with/key/ifttt-secret-key-0123456789');
+        });
+
+        config(['app.debug' => true]);
+        $body = $this->rpc('tools/call', ['name' => 'news_followup', 'arguments' => (object) []])->getContent();
+        $this->assertStringContainsString('cURL error 28', $body);
+        $this->assertStringContainsString('"jsonrpc"', $body);
+        $this->assertStringNotContainsString('ifttt-secret-key', $body);
+
+        config(['app.debug' => false]);
+        $body = $this->rpc('tools/call', ['name' => 'news_followup', 'arguments' => (object) []])->getContent();
+        $this->assertStringNotContainsString('cURL error 28', $body);
+        $this->assertStringNotContainsString('ifttt-secret-key', $body);
     }
 }

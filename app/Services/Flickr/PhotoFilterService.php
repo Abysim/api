@@ -4,6 +4,7 @@ namespace App\Services\Flickr;
 
 use App\Enums\FlickrPhotoStatus;
 use App\Http\Controllers\FlickrPhotoController;
+use App\Mcp\Secrets;
 use App\Models\FlickrPhoto;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -108,7 +109,7 @@ class PhotoFilterService
                     in_array($code, [1, 2], true) ? $gone[] = $row : $unknown[] = $row;
                 }
             } catch (Throwable $e) {
-                $unknown[] = ['id' => $p->id, 'status' => $p->status->value, 'code' => 0, 'message' => $e->getMessage()];
+                $unknown[] = ['id' => $p->id, 'status' => $p->status->value, 'code' => 0, 'message' => Secrets::scrub($e->getMessage())];
             }
             usleep(200000);
         }
@@ -231,7 +232,7 @@ class PhotoFilterService
             try {
                 $this->controller->delete($model->refresh());
             } catch (Throwable $e) {
-                $lines[] = "#$id cleanup error: {$e->getMessage()}";
+                $lines[] = "#$id cleanup error: " . Secrets::scrub($e->getMessage());
             }
             $lines[] = "#$id -> status $to";
         }
@@ -343,7 +344,7 @@ class PhotoFilterService
                         $model->message_id = null;
                         $this->controller->review($model);
                     } catch (Throwable $e) {
-                        $lines[] = "#$id error: {$e->getMessage()}";
+                        $lines[] = "#$id error: " . Secrets::scrub($e->getMessage());
                     }
                     $lines[] = "#$id -> status {$model->refresh()->status->value}";
                 }

@@ -185,6 +185,23 @@ class NewsFilterServiceTest extends TestCase
         $this->assertArrayNotHasKey('undone', $file);
     }
 
+    public function test_a_failed_requests_address_comes_back_without_the_bot_token(): void
+    {
+        $this->news(1);
+        $fail = function (News $model) {
+            $this->setStatus(NewsStatus::REJECTED_MANUALLY)($model);
+            throw new \RuntimeException('cURL error 28 for https://api.telegram.org/bot123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456789/deleteMessage');
+        };
+        $this->controller->shouldReceive('decline')->once()->andReturnUsing($fail);
+        $this->controller->shouldReceive('restore')->once()->andReturnUsing($fail);
+
+        $lines = implode("\n", $this->service->apply('r9', ['decisions' => [1 => ['to' => 4, 'step' => null, 'reason' => null]]], true)['lines']);
+        $lines .= implode("\n", $this->service->undo('r9', [1], true)['lines']);
+
+        $this->assertSame(2, substr_count($lines, '#1 error: cURL error 28'));
+        $this->assertStringNotContainsString('ABCdef', $lines);
+    }
+
     public function test_followup_groups_a_runs_items(): void
     {
         $this->news(1, ['status' => 4]);

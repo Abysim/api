@@ -154,8 +154,7 @@
                                     </x-filament::button>
                                 @elseif (isset($button['url']))
                                     @if ($url = NewsReview::safeUrl($button['url']))
-                                        {{-- Filament writes href unescaped (generate_href_html), so it gets an escaped http(s) URL. --}}
-                                        <x-filament::button color="gray" tag="a" :href="e($url)" target="_blank" rel="noopener noreferrer"
+                                        <x-filament::button color="gray" tag="a" :href="$url" target="_blank" rel="noopener noreferrer"
                                             data-action="url" class="news-review-btn" style="{{ NewsReview::BUTTON_STYLE }}">
                                             {{ NewsReview::label($button['text']) }}
                                         </x-filament::button>

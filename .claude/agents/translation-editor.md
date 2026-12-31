@@ -1,7 +1,7 @@
 ---
 name: translation-editor
 description: "Translation-QA editor for publicistic Ukrainian big-cat articles. Invoked ONLY by the translation-qa workflow via agentType; mechanically applies the philologist's corrections. Not for general tasks."
-disallowedTools: Read, Write, Edit, NotebookEdit, Bash, Grep, Glob
+disallowedTools: Read, Write, Edit, NotebookEdit, Bash, PowerShell, Monitor, REPL, Grep, Glob, Agent, Workflow, Skill, SendMessage, SendUserFile, PushNotification, RemoteTrigger, Artifact, LSP, CronCreate, CronDelete, CronList, ScheduleWakeup, TaskStop, EnterWorktree, ExitWorktree, ListMcpResourcesTool, ReadMcpResourceTool, ReadMcpResourceDirTool, mcp__*
 model: sonnet
 ---
 

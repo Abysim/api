@@ -131,4 +131,69 @@ class TranslationPromptsTest extends TestCase
             $this->assertStringNotContainsString('§129', $prompt, $name);
         }
     }
+
+    /** The agents read text from outside websites, so none of them may have a tool that acts on something. */
+    public function testSkillAgentsHaveNoToolsThatAct(): void
+    {
+        $files = glob(self::root() . '/.claude/agents/translation-{analyzer,editor,translator}*.md', GLOB_BRACE);
+        $this->assertCount(6, $files);
+        foreach ($files as $file) {
+            $this->assertSame(1, preg_match('/^disallowedTools: (.+)$/m', (string) file_get_contents($file), $m), $file);
+            $denied = array_map('trim', explode(',', $m[1]));
+            foreach ([
+                'mcp__*', 'ReadMcpResourceTool', 'ReadMcpResourceDirTool', 'ListMcpResourcesTool', 'Bash', 'PowerShell', 'Monitor', 'REPL',
+                'Read', 'Write', 'Edit', 'NotebookEdit', 'Grep', 'Glob', 'Agent', 'Workflow', 'Skill', 'SendMessage', 'SendUserFile',
+                'PushNotification', 'RemoteTrigger', 'Artifact', 'CronCreate', 'CronDelete', 'ScheduleWakeup', 'TaskStop',
+            ] as $tool) {
+                $this->assertContains($tool, $denied, basename($file));
+            }
+        }
+    }
+
+    public static function mcpCalls(): array
+    {
+        $publish = ['id' => 1, 'publish' => true];
+
+        return [
+            'session saves' => ['allow', 'mcp__API__news_translation_save', $publish, []],
+            'session approves' => ['allow', 'mcp__API__news_action', ['action' => 'approve'], []],
+            'session publishes an article' => ['allow', 'mcp__API__news_action', ['action' => 'publishArticle'], []],
+            'session declines' => [null, 'mcp__API__news_action', ['action' => 'decline'], []],
+            'session deploys' => [null, 'mcp__API__deploy', ['action' => 'deploy'], []],
+            'translation agent saves' => ['deny', 'mcp__API__news_translation_save', $publish, ['agent_id' => 'a1', 'agent_type' => 'translation-editor']],
+            'translation agent uses another connector' => ['deny', 'mcp__Gmail__send_message', [], ['agent_id' => 'a1', 'agent_type' => 'translation-translator-science']],
+            'another agent saves' => [null, 'mcp__API__news_translation_save', $publish, ['agent_id' => 'a1', 'agent_type' => 'general-purpose']],
+            'another agent approves' => [null, 'mcp__API__news_action', ['action' => 'approve'], ['agent_id' => 'a1', 'agent_type' => 'general-purpose']],
+        ];
+    }
+
+    /** The hook of .claude/settings.json: null = it says nothing, and the call goes through the normal check. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('mcpCalls')]
+    public function testTheHookLetsOnlyTheSessionPublish(?string $decision, string $tool, array $input, array $agent): void
+    {
+        $process = new \Symfony\Component\Process\Process(['node', self::root() . '/.claude/hooks/guard-mcp-tools.mjs']);
+        $process->setInput(json_encode(['tool_name' => $tool, 'tool_input' => (object) $input] + $agent));
+        try {
+            $process->run();
+        } catch (\Throwable) {
+            $this->markTestSkipped('No node here.');
+        }
+        if ($process->getExitCode() === 127) {
+            $this->markTestSkipped('No node here.');
+        }
+
+        $this->assertSame(0, $process->getExitCode(), $process->getErrorOutput());
+        $output = json_decode($process->getOutput(), true);
+        $this->assertSame($decision, $output['hookSpecificOutput']['permissionDecision'] ?? null);
+    }
+
+    public function testTheHookIsSetForEveryMcpTool(): void
+    {
+        $settings = json_decode((string) file_get_contents(self::root() . '/.claude/settings.json'), true);
+        $hook = $settings['hooks']['PreToolUse'][0];
+        $this->assertSame('mcp__.*', $hook['matcher']);
+        $this->assertStringContainsString('.claude/hooks/guard-mcp-tools.mjs', $hook['hooks'][0]['command']);
+        // A permission rule would hold for every agent too.
+        $this->assertArrayNotHasKey('permissions', $settings);
+    }
 }

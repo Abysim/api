@@ -28,7 +28,12 @@ use App\Mcp\Tools\PhotoFollowupTool;
 use App\Mcp\Tools\PhotoGoneTool;
 use App\Mcp\Tools\PhotoQueueTool;
 use App\Mcp\Tools\PhotoUndoTool;
+use App\Mcp\Secrets;
 use Laravel\Mcp\Server;
+use Laravel\Mcp\Server\Exceptions\JsonRpcException;
+use Laravel\Mcp\Server\ServerContext;
+use Laravel\Mcp\Server\Transport\JsonRpcRequest;
+use Throwable;
 
 class BigCatsServer extends Server
 {
@@ -108,4 +113,25 @@ class BigCatsServer extends Server
         NewsTranslationGetTool::class,
         NewsTranslationSaveTool::class,
     ];
+
+    /**
+     * An error a tool didn't catch. With APP_DEBUG on, laravel/mcp lets it through to the debug page, whose text goes to
+     * the caller: a failed request's message holds its address, with a key or the bot's token in it. So the caller gets
+     * the message without secrets instead; with APP_DEBUG off, laravel/mcp's own answer has no details at all.
+     */
+    protected function handleMessage(JsonRpcRequest $request, ServerContext $context): void
+    {
+        try {
+            parent::handleMessage($request, $context);
+        } catch (JsonRpcException $e) {
+            throw $e;
+        } catch (Throwable $e) {
+            if (!config('app.debug')) {
+                throw $e;
+            }
+            report($e);
+
+            throw new JsonRpcException(class_basename($e) . ': ' . Secrets::scrub($e->getMessage()), -32603, $request->id);
+        }
+    }
 }

@@ -110,6 +110,8 @@ class McpNotifier
      */
     private function send(string $tool, ?string $run, string $text, ?int $replyTo = null, bool $waitOnFlood = true): bool
     {
+        // A line can quote a failed request, whose address holds a key or the bot's token.
+        $text = (string) Secrets::scrub($text);
         if (mb_strlen($text) > self::MAX_LENGTH) {
             $text = mb_substr($text, 0, self::MAX_LENGTH) . "\n…";
         }
@@ -135,7 +137,7 @@ class McpNotifier
 
             return $response->isOk();
         } catch (Throwable $e) {
-            Log::warning("MCP note not sent ($tool, $run): {$e->getMessage()}");
+            Log::warning("MCP note not sent ($tool, $run): " . Secrets::scrub($e->getMessage()));
 
             return false;
         }

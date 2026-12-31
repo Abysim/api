@@ -48,20 +48,34 @@ function buildEditorBody(isScience) {
   return editorText;
 }
 
+// What the agents that read article text must not have. The text comes from outside websites and can hold instructions
+// aimed at the model, so an agent that reads it gets no way to act on them: no MCP tools (mcp__* = every server's: the
+// Big Cats connector saves, approves and publishes news, others send mail or deploy), nor the tools that read a server's
+// resources, which mcp__* doesn't cover; no shell or files; nothing that passes the work on to an agent or a run that
+// has those tools; and nothing that changes the session's own runs and schedules. The PreToolUse hook in .claude/settings.json
+// (.claude/hooks/guard-mcp-tools.mjs) refuses MCP calls from translation-* agents too, if this line is not applied.
+const DISALLOWED_TOOLS = [
+  'Read', 'Write', 'Edit', 'NotebookEdit', 'Bash', 'PowerShell', 'Monitor', 'REPL', 'Grep', 'Glob',
+  'Agent', 'Workflow', 'Skill', 'SendMessage', 'SendUserFile', 'PushNotification', 'RemoteTrigger', 'Artifact', 'LSP',
+  'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup', 'TaskStop', 'EnterWorktree', 'ExitWorktree',
+  'ListMcpResourcesTool', 'ReadMcpResourceTool', 'ReadMcpResourceDirTool', 'mcp__*',
+];
+
 function frontmatter(name, description, model, effort) {
   // description quoted for YAML safety; body follows the closing ---.
   // Web research IS wanted — verifying Ukrainian terminology / proper names / facts against
   // authoritative sources is legitimate translation QA. Researching the Laravel CODEBASE the agent
   // happens to run inside is nonsense for an article task. So DENY the filesystem/shell/code tools
   // while leaving WebSearch/WebFetch available. A denylist (not an allowlist) is used so the workflow's
-  // StructuredOutput tool is never accidentally blocked (an empty allowlist might block it).
+  // StructuredOutput tool is never accidentally blocked: a `tools` list has kept it from agents in several Claude Code
+  // versions, and then every translation run fails.
   // (2026-05-30: translation-analyzer did 6 WebSearches [OK, kept] + a Bash codebase poke [blocked now].)
   // `effort: max` forces maximum reasoning for the Opus judgment agents (analyzer/translator). The
   // frontmatter `effort` field OVERRIDES the session effort level, so we set it ONLY for Opus and omit
   // it for the Sonnet editor (Sonnet has no xhigh/max). `agent()` has no effort option — frontmatter is
   // the only documented per-agent knob.
   const effortLine = effort ? `effort: ${effort}\n` : '';
-  return `---\nname: ${name}\ndescription: "${description.replace(/"/g, '\\"')}"\ndisallowedTools: Read, Write, Edit, NotebookEdit, Bash, Grep, Glob\nmodel: ${model}\n${effortLine}---\n\n`;
+  return `---\nname: ${name}\ndescription: "${description.replace(/"/g, '\\"')}"\ndisallowedTools: ${DISALLOWED_TOOLS.join(', ')}\nmodel: ${model}\n${effortLine}---\n\n`;
 }
 
 mkdirSync(AGENTS_DIR, { recursive: true });
