@@ -6,6 +6,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -123,5 +124,86 @@ class BlueskyRouteTest extends TestCase
         foreach ($bindings as $binding) {
             $this->assertIsString($binding);
         }
+    }
+
+    /** What a request writes to the log, all lines and their context as one string. */
+    private function logged(\Closure $send): string
+    {
+        $lines = '';
+        Log::listen(function ($event) use (&$lines) {
+            $lines .= $event->message . json_encode($event->context) . "\n";
+        });
+        $send();
+
+        return $lines;
+    }
+
+    public function test_a_refused_request_writes_nothing_to_the_log(): void
+    {
+        $logged = $this->logged(function () {
+            $this->postJson('/bluesky', ['handle' => 'cats.example', 'secret' => 'wrong', 'text' => 'Hello'])->assertOk();
+            $this->get('/bluesky?handle=dogs.example&secret=right-secret')->assertOk();
+            $this->postJson('/bluesky', [])->assertOk();
+            $this->call('POST', '/bluesky', [], [], [], ['CONTENT_TYPE' => 'application/json'], '{"handle":"cats.example","number":1e999}')->assertOk();
+        });
+
+        $this->assertSame('', $logged);
+    }
+
+    public function test_a_posted_request_is_logged_without_its_secret_and_text(): void
+    {
+        $logged = $this->logged(fn () => $this->postJson(
+            '/bluesky',
+            ['handle' => 'cats.example', 'secret' => 'right-secret', 'text' => 'Hello cats', 'other' => 'more']
+        )->assertOk());
+
+        $this->assertStringContainsString('Bluesky request: {"handle":"cats.example","text_length":10,"image":false}', $logged);
+        $this->assertStringNotContainsString('right-secret', $logged);
+    }
+
+    public function test_a_request_over_the_limit_is_refused_before_anything_else(): void
+    {
+        $queries = 0;
+        DB::listen(function () use (&$queries) {
+            $queries++;
+        });
+        $data = ['handle' => 'cats.example', 'secret' => 'right-secret', 'text' => str_repeat('a', 256 * 1024)];
+
+        $logged = $this->logged(function () use ($data) {
+            $this->postJson('/bluesky', $data)->assertStatus(413)->assertExactJson(['message' => 'The request is too large.']);
+            // A multipart form's size is only in the header.
+            $this->call('POST', '/bluesky', ['handle' => 'cats.example', 'secret' => 'right-secret'], [], [], ['HTTP_CONTENT_LENGTH' => 256 * 1024 + 1])
+                ->assertStatus(413);
+        });
+
+        $this->assertSame('', $logged);
+        $this->assertSame(0, $queries);
+        Http::assertNothingSent();
+    }
+
+    public function test_a_long_post_within_the_limit_still_goes_out(): void
+    {
+        $this->postJson('/bluesky', ['handle' => 'cats.example', 'secret' => 'right-secret', 'text' => 'Hello', 'other' => str_repeat('a', 200 * 1024)])
+            ->assertOk()->assertJson(['uri' => 'at://post']);
+    }
+
+    public static function badHandles(): array
+    {
+        return ['too long' => [str_repeat('a', 256)], 'not UTF-8' => ["cats\xff.example"]];
+    }
+
+    #[DataProvider('badHandles')]
+    public function test_a_value_that_cannot_be_a_handle_never_reaches_the_database(string $handle): void
+    {
+        $queries = 0;
+        DB::listen(function () use (&$queries) {
+            $queries++;
+        });
+
+        $logged = $this->logged(fn () => $this->post('/bluesky', ['handle' => $handle, 'secret' => 'right-secret'])->assertOk());
+
+        $this->assertSame(0, $queries);
+        $this->assertSame('', $logged);
+        Http::assertNothingSent();
     }
 }

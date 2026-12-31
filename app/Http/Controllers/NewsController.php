@@ -15,6 +15,7 @@ use App\Jobs\NewsJob;
 use App\Jobs\CleanNewsContentJob;
 use App\Jobs\ReloadNewsMediaJob;
 use App\Jobs\TranslateNewsJob;
+use App\Mcp\Secrets;
 use App\Models\BlueskyConnection;
 use App\Models\DailyStat;
 use App\Models\FlickrPhoto;
@@ -195,13 +196,15 @@ class NewsController extends Controller
                 try {
                     $this->publishNews($news);
                 } catch (Throwable $e) {
-                    Log::error("$news->id: News publish failed: " . $e->getMessage());
+                    // A failed request's message holds its address, and IFTTT's holds the key.
+                    $error = Secrets::scrub($e->getMessage());
+                    Log::error("$news->id: News publish failed: " . $error);
 
                     if ($news->message_id) {
                         Request::sendMessage([
                             'chat_id' => explode(',', config('telegram.admins'))[0],
                             'reply_to_message_id' => $news->message_id,
-                            'text' => 'News not published! ' . $e->getMessage(),
+                            'text' => 'News not published! ' . $error,
                             'reply_markup' => new InlineKeyboard([['text' => '❌Delete', 'callback_data' => 'delete']]),
                         ]);
                     }
@@ -235,7 +238,7 @@ class NewsController extends Controller
             'https://maker.ifttt.com/trigger/news/with/key/' . config('services.ifttt.webhook_key'),
             [
                 'value1' => $model->getShortCaption(),
-                'value2' => (!empty($image) && $image !== true) ? $image : ($model->media ?: $model->getFileUrl()),
+                'value2' => (!empty($image) && $image !== true) ? $image : $model->getPublicImageUrl(),
                 'value3' => SentenceHasher::truncateAtSentence(trim(Str::replace(
                     ['### ', '## ', '# ', '---'],
                     '',
@@ -276,7 +279,7 @@ class NewsController extends Controller
                     'https://maker.ifttt.com/trigger/englishnews/with/key/' . config('services.ifttt.webhook_key'),
                     [
                         'value1' => $caption,
-                        'value2' => (!empty($image) && $image !== true) ? $image : ($model->media ?: $model->getFileUrl()),
+                        'value2' => (!empty($image) && $image !== true) ? $image : $model->getPublicImageUrl(),
                         'value3' => SentenceHasher::truncateAtSentence(trim(Str::replace(
                             ['### ', '## ', '# ', '---'],
                             '',
@@ -735,9 +738,10 @@ class NewsController extends Controller
         }
 
         if ($telegramResult->isOk()) {
-            Log::info("$model->id: News sent to review result: " . json_encode($telegramResult, JSON_UNESCAPED_UNICODE));
+            Log::info("$model->id: News sent to review result: " . Secrets::scrub(json_encode($telegramResult, JSON_UNESCAPED_UNICODE)));
             if (empty($model->filename)) {
-                $model->media = FileHelper::getTelegramPhotoUrl($telegramResult->getResult()->getPhoto());
+                // Our copy of what Telegram shows. Without one, the image's own address stays.
+                $model->media = News::storeTelegramPhoto($model->id, $telegramResult->getResult()->getPhoto() ?: []) ?? $model->media;
             }
 
             $model->message_id = $telegramResult->getResult()->getMessageId();
@@ -1306,9 +1310,8 @@ class NewsController extends Controller
                 $upload = $model->uploadedMediaPath();
                 $file = $upload !== null ? File::get($upload) : Http::timeout(4)->get($model->media)->body();
                 if (!empty($file)) {
-                    $mime = FileHelper::getMimeType($file);
-                    if (Str::startsWith($mime, 'image/')) {
-                        $extension = Str::after($mime, 'image/') ?: 'jpg';
+                    $extension = FileHelper::imageExtension($file);
+                    if ($extension !== null) {
                         $hash = md5($file);
                         $path = storage_path('app/public/news/' . $model->id . $hash . '.' . $extension);
                         if (File::put($path, $file)) {

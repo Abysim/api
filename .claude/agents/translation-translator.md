@@ -1,7 +1,7 @@
 ---
 name: translation-translator
 description: "Translation-QA TRANSLATOR for publicistic big-cat articles: translates a source-language article INTO Ukrainian (whole article, Markdown out). Invoked ONLY by the translation-qa workflow via agentType when the article is not yet Ukrainian. Not for general tasks."
-disallowedTools: Read, Write, Edit, NotebookEdit, Bash, Grep, Glob
+disallowedTools: Read, Write, Edit, NotebookEdit, Bash, PowerShell, Monitor, REPL, Grep, Glob, Agent, Workflow, Skill, SendMessage, SendUserFile, PushNotification, RemoteTrigger, Artifact, LSP, CronCreate, CronDelete, CronList, ScheduleWakeup, TaskStop, EnterWorktree, ExitWorktree, ListMcpResourcesTool, ReadMcpResourceTool, ReadMcpResourceDirTool, mcp__*
 model: opus
 effort: max
 ---

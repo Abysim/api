@@ -2,6 +2,7 @@
 
 namespace App\Providers\Filament;
 
+use App\Filament\Logs\ViewLog;
 use App\Http\Controllers\Admin\NewsReviewImageController;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
@@ -51,7 +52,7 @@ class AdminPanelProvider extends PanelProvider
                 DispatchServingFilamentEvent::class,
             ])
             ->plugin(
-                FilamentLaravelLogPlugin::make()
+                FilamentLaravelLogPlugin::make()->viewLog(ViewLog::class)
             )
             ->authMiddleware([
                 Authenticate::class,

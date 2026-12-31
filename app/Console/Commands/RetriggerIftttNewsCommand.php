@@ -63,13 +63,13 @@ class RetriggerIftttNewsCommand extends Command
         $failed = 0;
         foreach ($items as $i => $model) {
             // Reconstruct the exact publishNews() payload, minus the BigCats $image
-            // (already on BigCats) — fall back to media, then the stored file URL.
-            if (empty($model->media) && empty($model->filename)) {
+            // (already on BigCats): the stored file's URL, then media.
+            if (!$dry && empty($model->getPublicImageUrl())) {
                 $model->loadMediaFile();
             }
 
             $value1 = $model->getShortCaption();
-            $value2 = $model->media ?: $model->getFileUrl();
+            $value2 = $model->getPublicImageUrl();
             $value3 = SentenceHasher::truncateAtSentence(trim(Str::replace(
                 ['### ', '## ', '# ', '---'],
                 '',

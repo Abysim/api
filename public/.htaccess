@@ -14,10 +14,22 @@
     RewriteCond %{REQUEST_URI} (.+)/$
     RewriteRule ^ %1 [L,R=301]
 
+    # /storage/ holds images from outside websites, on the same address as /admin. An SVG can carry a script that would
+    # run with the admin's session when opened, so none is served, also one saved before SVG was refused on download.
+    RewriteRule ^storage/.*\.svg - [F,NC]
+
     # Send Requests To Front Controller...
     RewriteCond %{REQUEST_FILENAME} !-d
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteRule ^ index.php [L]
+</IfModule>
+
+# Images (all of /storage/): shown as the type they are sent with, and as a page of their own without scripts or cookies.
+<IfModule mod_headers.c>
+    <FilesMatch "\.(jpe?g|png|gif|webp|svg.*|avif|bmp|tiff?|ico|x-.*|vnd\..*)$">
+        Header set X-Content-Type-Options "nosniff"
+        Header set Content-Security-Policy "sandbox"
+    </FilesMatch>
 </IfModule>
 
 # BEGIN cPanel-generated php ini directives, do not edit

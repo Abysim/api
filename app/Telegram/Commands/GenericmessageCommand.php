@@ -2,7 +2,6 @@
 
 namespace App\Telegram\Commands;
 
-use App\Helpers\FileHelper;
 use App\Models\FlickrPhoto;
 use App\Models\News;
 use Illuminate\Support\Facades\Cache;
@@ -43,12 +42,8 @@ class GenericmessageCommand extends SystemCommand
             return Request::emptyResponse();
         }
 
-        if ($message->getType()  == 'photo') {
-            $text = $message->getCaption();
-            $photoUrl = FileHelper::getTelegramPhotoUrl($message->getPhoto());
-        } else {
-            $text = $message->getText(true);
-        }
+        $isPhoto = $message->getType() == 'photo';
+        $text = $isPhoto ? $message->getCaption() : $message->getText(true);
 
         if (empty($message->getFrom()) || empty($text) || !$this->telegram->isAdmin()) {
             return Request::emptyResponse();
@@ -87,8 +82,15 @@ class GenericmessageCommand extends SystemCommand
             return Request::emptyResponse();
         }
 
-        if (!empty($photoUrl)) {
-            $value = $photoUrl;
+        if ($isPhoto && $action == 'image' && $model instanceof News) {
+            $value = News::storeTelegramPhoto($model->id, $message->getPhoto() ?: []);
+            if ($value === null) {
+                return Request::sendMessage([
+                    'chat_id' => $message->getChat()->getId(),
+                    'reply_to_message_id' => $message->getMessageId(),
+                    'text' => 'News image not changed: the photo could not be saved, send it again',
+                ]);
+            }
         }
 
         if (empty($value)) {

@@ -3,6 +3,7 @@
 namespace App\Filament\Pages;
 
 use App\Enums\NewsStatus;
+use App\Helpers\FileHelper;
 use App\Mcp\Secrets;
 use App\Models\News;
 use App\Services\News\NewsReviewKeyboard;
@@ -16,7 +17,6 @@ use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\HtmlString;
 use Livewire\Attributes\Url;
@@ -44,13 +44,10 @@ class NewsReview extends Page
         . 'font-size: clamp(0.75rem, 2.7vw, 0.875rem); line-height: 1.15; '
         . 'padding: 0.125rem 0.25rem;';
 
-    /** Gap between the buttons of a row and between rows: wide enough that Decline and Off-topic aren't hit by mistake. */
-    /** Image types an upload may have, with the extension it is saved under. */
-    public const UPLOAD_TYPES = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
-
     /** Telegram takes a photo by URL up to 5 MB. */
     public const UPLOAD_MAX_KB = 5120;
 
+    /** Gap between the buttons of a row and between rows: wide enough that Decline and Off-topic aren't hit by mistake. */
     public const BUTTON_GAP = '0.625rem';
 
     /**
@@ -252,7 +249,7 @@ class NewsReview extends Page
 
     public static function isTelegramFileUrl(?string $url): bool
     {
-        return (bool) preg_match('#^\s*[a-z]*:?/*api\.telegram\.org/file/bot#i', (string) $url);
+        return FileHelper::isTelegramFileUrl($url);
     }
 
     /** The URL if it is http(s), for an href or src: a javascript: or data: URL from a news site is dropped. */
@@ -412,7 +409,7 @@ class NewsReview extends Page
                         ->label('Або файл з пристрою')
                         ->helperText('JPG, PNG або WebP до 5 МБ. Файл замінює адресу.')
                         ->image()
-                        ->acceptedFileTypes(array_keys(self::UPLOAD_TYPES))
+                        ->acceptedFileTypes(array_keys(News::UPLOAD_TYPES))
                         ->maxSize(self::UPLOAD_MAX_KB)
                         ->storeFiles(false)
                         ->validationMessages(self::UPLOAD_MESSAGES),
@@ -508,11 +505,9 @@ class NewsReview extends Page
     }
 
     /**
-     * Saves an image uploaded from the device as news/uploads/{id}-{md5}.{ext} and returns its public address to set
-     * as media, as the bot sets a photo sent to it. The file is the item's source, like an outside address:
-     * loadMediaFile() and Restore copy it into the working file, which the decline and publish cleanups delete, and
-     * the item accepts no other item's upload. The observer deletes it when media changes to something else.
-     * Null when the file is not an allowed image or can't be saved.
+     * Keeps an image uploaded from the device as the item's source (News::storeUpload()) and returns its public address
+     * to set as media, as the bot does with a photo sent to it. Null when the file is not an allowed image, is too big
+     * or can't be saved.
      */
     public static function storeUpload(News $news, TemporaryUploadedFile $file): ?string
     {
@@ -522,20 +517,7 @@ class NewsReview extends Page
             return null;
         }
 
-        $finfo = new \finfo(FILEINFO_MIME_TYPE);
-        $extension = self::UPLOAD_TYPES[$finfo->buffer($contents)] ?? null;
-        if ($extension === null) {
-            return null;
-        }
-
-        $name = (int) $news->id . '-' . md5($contents) . '.' . $extension;
-        $dir = storage_path(News::UPLOAD_DIR);
-        File::ensureDirectoryExists($dir);
-        if (!File::put($dir . '/' . $name, $contents)) {
-            return null;
-        }
-
-        return News::uploadUrl($name);
+        return News::storeUpload((int) $news->id, $contents);
     }
 
     public function analysisAction(): Action

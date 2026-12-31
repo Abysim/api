@@ -86,13 +86,28 @@ class FileHelper
         return $res->body();
     }
 
-    /** Image types taken from the VPS scraper: raster only, so an SVG (which can carry scripts) never gets in. */
-    private const VPS_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+    /**
+     * The image types taken from outside, with the extension a file of that type is saved under: raster only, so an SVG
+     * (which can carry scripts) never gets into the public folder, on the same address as /admin.
+     */
+    public const IMAGE_EXTENSIONS = [
+        'image/jpeg' => 'jpeg',
+        'image/png' => 'png',
+        'image/gif' => 'gif',
+        'image/webp' => 'webp',
+        'image/avif' => 'avif',
+    ];
+
+    /** The extension to save an image under, going by its content; null when it isn't one of IMAGE_EXTENSIONS. */
+    public static function imageExtension(string $file): ?string
+    {
+        return self::IMAGE_EXTENSIONS[self::getMimeType($file)] ?? null;
+    }
 
     /**
      * Fetches an image through our own VPS scraper in raw mode (curl-impersonate with a Chrome TLS fingerprint).
      * The scraper doesn't pass on the source's HTTP status, so a 403/404 page arrives as 200 with HTML: only a
-     * non-empty body that is a raster image (VPS_IMAGE_TYPES) counts. Returns null on any failure (busy 503, error, not an image), so the
+     * non-empty body that is a raster image (IMAGE_EXTENSIONS) counts. Returns null on any failure (busy 503, error, not an image), so the
      * caller goes on to the next step.
      */
     private static function getImageViaVps(string $url): ?string
@@ -123,7 +138,7 @@ class FileHelper
         }
 
         $mime = self::getMimeType($body);
-        if (!in_array($mime, self::VPS_IMAGE_TYPES, true)) {
+        if (!isset(self::IMAGE_EXTENSIONS[$mime])) {
             Log::warning('VPS scraper returned ' . $mime . ', not a raster image');
 
             return null;
@@ -191,25 +206,43 @@ class FileHelper
         return $result;
     }
 
-    public static function getTelegramPhotoUrl(array $photos): ?string
+    /** Telegram's address of a bot file: it holds the bot's token, so it is never stored, shown or sent anywhere. */
+    public static function isTelegramFileUrl(?string $url): bool
     {
-        $photoUrl = null;
+        return (bool) preg_match('#^\s*[a-z]*:?/*api\.telegram\.org/file/bot#i', (string) $url);
+    }
 
-        $baseUrl = 'https://api.telegram.org/file/bot' . config('telegram.bot.api_token');
-        $maxSize = 0;
+    /**
+     * The largest of a Telegram message's photo sizes, as the file's contents. The address it is loaded from holds the
+     * bot's token, so callers get only the file. Null when there is no photo or Telegram doesn't give it.
+     */
+    public static function getTelegramPhoto(array $photos): ?string
+    {
+        $photo = null;
         foreach ($photos as $p) {
-            if ($p->getFileSize() > $maxSize) {
-                $maxSize = $p->getFileSize();
+            if ($photo === null || $p->getFileSize() > $photo->getFileSize()) {
                 $photo = $p;
             }
         }
-
-        if (!empty($photo)) {
-            $filePath = Request::getFile(['file_id' => $photo->getFileId()])->getResult()->getFilePath();
-
-            $photoUrl = $baseUrl . '/'. $filePath;
+        if ($photo === null) {
+            return null;
         }
 
-        return $photoUrl;
+        try {
+            $response = Request::getFile(['file_id' => $photo->getFileId()]);
+            if (!$response->isOk()) {
+                throw new Exception((string) $response->getDescription());
+            }
+            $file = Http::timeout(10)
+                ->get('https://api.telegram.org/file/bot' . config('telegram.bot.api_token') . '/' . $response->getResult()->getFilePath())
+                ->throw()
+                ->body();
+        } catch (Exception $e) {
+            Log::error('Telegram photo not loaded: ' . Secrets::scrub($e->getMessage()));
+
+            return null;
+        }
+
+        return $file === '' ? null : $file;
     }
 }

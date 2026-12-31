@@ -287,6 +287,46 @@ class News extends Model
         return File::isFile($path) ? $path : null;
     }
 
+    /** Image types kept as an item's source, with the extension they are saved under. */
+    public const UPLOAD_TYPES = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
+
+    /**
+     * Keeps an image as an item's source in news/uploads/{id}-{md5}.{ext} and returns its public address, to set as
+     * media. loadMediaFile() and Restore copy it into the working file, which the decline and publish cleanups delete,
+     * and the item accepts no other item's upload. The observer deletes it when media changes to something else.
+     * Null when it is not an image of UPLOAD_TYPES or can't be saved.
+     */
+    public static function storeUpload(int $id, string $contents): ?string
+    {
+        $extension = self::UPLOAD_TYPES[FileHelper::getMimeType($contents)] ?? null;
+        if ($extension === null) {
+            return null;
+        }
+
+        $name = $id . '-' . md5($contents) . '.' . $extension;
+        $dir = storage_path(self::UPLOAD_DIR);
+        File::ensureDirectoryExists($dir);
+
+        return File::put($dir . '/' . $name, $contents) ? self::uploadUrl($name) : null;
+    }
+
+    /**
+     * Keeps a Telegram message's photo as an item's source, see storeUpload(). Telegram's own address for the photo is
+     * no source: it holds the bot's token, and media goes to IFTTT, the site and the admin pages.
+     */
+    public static function storeTelegramPhoto(int $id, array $photos): ?string
+    {
+        $contents = FileHelper::getTelegramPhoto($photos);
+
+        return $contents === null ? null : self::storeUpload($id, $contents);
+    }
+
+    /** The image's address for other services: our copy if there is one, never Telegram's address with the bot token. */
+    public function getPublicImageUrl(): ?string
+    {
+        return $this->getFileUrl() ?? (FileHelper::isTelegramFileUrl($this->media) ? null : $this->media);
+    }
+
     public function loadMediaFile(): void
     {
         if (empty($this->filename) && !empty($this->media)) {
@@ -306,12 +346,11 @@ class News extends Model
                 return;
             }
 
-            $mime = FileHelper::getMimeType($file);
-            if (!Str::startsWith($mime, 'image/')) {
-                Log::error("$this->id: News media file is not an image: " . Secrets::scrub($this->media));
+            $extension = FileHelper::imageExtension($file);
+            if ($extension === null) {
+                Log::error("$this->id: News media file is not a JPEG, PNG, GIF, WebP or AVIF image: " . Secrets::scrub($this->media));
                 return;
             }
-            $extension = Str::after($mime, 'image/') ?? 'jpg';
 
             $hash = md5($file);
             $path = storage_path('app/public/news/' . $this->id . $hash . '.' . $extension);
@@ -407,9 +446,13 @@ class News extends Model
                             Cache::put(self::MEDIA_ERROR_CACHE . $model->id, (string) $response->getDescription(), 300);
                         }
 
-                        if ($response->isOk() && empty($model->filename)) {
-                            $model->media = FileHelper::getTelegramPhotoUrl($response->getResult()->getPhoto());
-                            $model->save();
+                        // Telegram could load the image and we couldn't: its copy becomes the item's source.
+                        if ($response->isOk() && empty($model->filename) && $model->uploadedMediaPath() === null) {
+                            $stored = self::storeTelegramPhoto($model->id, $response->getResult()->getPhoto() ?: []);
+                            if ($stored !== null) {
+                                $model->media = $stored;
+                                $model->save();
+                            }
                         }
                     }
                 }

@@ -5,6 +5,7 @@ namespace App\Services\News;
 use App\Enums\NewsStatus;
 use App\Http\Controllers\NewsController;
 use App\Jobs\CleanNewsContentJob;
+use App\Mcp\Secrets;
 use App\Models\News;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -432,7 +433,7 @@ class NewsFilterService
             try {
                 $to === NewsStatus::REJECTED_AS_OFF_TOPIC->value ? $this->controller->offtopic($model) : $this->controller->decline($model);
             } catch (Throwable $e) {
-                $lines[] = "#$id error: {$e->getMessage()}";
+                $lines[] = "#$id error: " . Secrets::scrub($e->getMessage());
             }
             $model->refresh();
             if ($model->status === NewsStatus::PENDING_REVIEW) {
@@ -510,7 +511,7 @@ class NewsFilterService
                         $result = $this->controller->restore($model);
                     } catch (Throwable $e) {
                         $result = false;
-                        $lines[] = "#$id error: {$e->getMessage()}";
+                        $lines[] = "#$id error: " . Secrets::scrub($e->getMessage());
                     }
                     $status = $model->refresh()->status;
                     if ($result === true && $status === NewsStatus::PENDING_REVIEW) {
