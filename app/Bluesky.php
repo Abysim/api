@@ -469,15 +469,13 @@ class Bluesky extends Social
             $results = [];
 
             foreach ($posts as $post) {
-                if (!empty($result)) {
-                    $reply = $result;
-                }
-
                 $textData['text'] = $post['text'];
                 $result = $this->post($textData, $post['media'], $reply, $root, $quote);
                 sleep(1);
-                if (empty($root)) {
-                    $root = $result;
+                // A part that Bluesky refused is no post to answer: the next one goes on from the last that is.
+                if (!empty($result->uri)) {
+                    $reply = $result;
+                    $root = $root ?: $result;
                 }
                 if (!empty($quote)) {
                     $quote = null;

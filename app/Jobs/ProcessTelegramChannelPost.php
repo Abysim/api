@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Helpers\FileHelper;
+use App\Helpers\TelegramAlbum;
 use App\Helpers\TelegramVideo;
 use App\Mcp\Secrets;
 use App\Models\Forward;
@@ -17,7 +18,6 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -32,6 +32,17 @@ class ProcessTelegramChannelPost implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
+    /** Looks at an album in one round of its head's wait, and the seconds before each. */
+    private const LOOKS = 4;
+
+    private const LOOK_PAUSE = 8;
+
+    /**
+     * Rounds after which an album goes out without the files that are still missing. From the second round on the jobs of
+     * all its items have started, and the last of them may need 110 s for a video.
+     */
+    private const MAX_ROUNDS = 5;
+
     /**
      * @var Message
      */
@@ -43,7 +54,14 @@ class ProcessTelegramChannelPost implements ShouldQueue
     protected Collection $forwards;
 
     /**
-     * Loading a video takes up to 110 s, the wait for an album with one up to 80 s, then come the images' descriptions.
+     * Which round of waiting for its album this job is, when it's the album's head
+     *
+     * @var int
+     */
+    protected int $round = 1;
+
+    /**
+     * Loading a video takes up to 110 s, a round of waiting for an album 32 s, then come the images' descriptions.
      * Below the queue's retry_after (300).
      *
      * @var int
@@ -55,10 +73,11 @@ class ProcessTelegramChannelPost implements ShouldQueue
      * Create a new job instance.
      * @throws TelegramException
      */
-    public function __construct(Message $channelPost, Collection $forwards)
+    public function __construct(Message $channelPost, Collection $forwards, int $round = 1)
     {
         $this->channelPost = $channelPost;
         $this->forwards = $forwards;
+        $this->round = $round;
     }
 
     /**
@@ -83,156 +102,41 @@ class ProcessTelegramChannelPost implements ShouldQueue
         $media = [];
 
         try {
-            $isGroupHead = false;
-            $mediaGroupId = $channelPost->getMediaGroupId();
-            $isVideo = TelegramVideo::find($channelPost) !== null;
             Log::info($messageId . ': job handling');
-            if (!empty($mediaGroupId)) {
-                // What the head needs if the file never comes: the caption, which may be the whole album's, and that it
-                // is a video, for which it waits longer.
-                $slot = ['text' => $channelPost->getCaption()] + ($isVideo ? TelegramVideo::describe($channelPost) : []);
-                $mediaGroup = $this->updateMediaGroup(
-                    $mediaGroupId,
-                    static fn (array $group) => array_replace($group, [$messageId => $slot + ['isHead' => empty($group)]])
-                );
-                $isGroupHead = $mediaGroup[$messageId]['isHead'];
-            }
+            $album = TelegramAlbum::of($channelPost);
+            $album?->add();
 
-            switch ($isVideo ? 'video' : $channelPost->getType()) {
-                case 'photo':
-                    $telegram = new Telegram(config('telegram.bot.api_token'), config('telegram.bot.username'));
-                    $telegram->setDownloadPath(storage_path('app/public/telegram'));
-                    $text = $channelPost->getCaption();
-                    $photos = $channelPost->getPhoto();
-                    $maxSize = 0;
-                    foreach ($photos as $p) {
-                        if ($p->getFileSize() > $maxSize) {
-                            $maxSize = $p->getFileSize();
-                            $photo = $p;
-                        }
+            if ($this->round == 1) {
+                $text = $channelPost->getType() === 'text' ? $channelPost->getText() : $channelPost->getCaption();
+                $media = $this->loadMedia($album !== null);
+
+                if ($album && !$album->fill($media[$messageId])) {
+                    if (empty($media[$messageId]['path'])) {
+                        return;
                     }
 
-                    if (empty($photo)) {
-                        throw new TelegramException('Photo not found');
-                    }
-
-                    for ($i = 0; $i <= 4; $i++) {
-                        try {
-                            $file = Request::getFile(['file_id' => $photo->getFileId()]);
-                            if ($file->isOk()) {
-                                if (Request::downloadFile($file->getResult())) {
-                                    $media[$messageId] = [
-                                        'url' => asset(Storage::url('telegram/' . $file->getResult()->getFilePath())),
-                                        'path' => storage_path('app/public/telegram/' . $file->getResult()->getFilePath()),
-                                    ];
-                                    break;
-                                }
-                            }
-                        } catch (Exception $e) {
-                            Log::warning($messageId . ': photo not loaded, try ' . ($i + 1) . ': ' . Secrets::scrub($e->getMessage()));
-                        }
-                    }
-                    if (empty($media)) {
-                        $problem = 'File not found';
-                    }
-
-                    break;
-                case 'video':
-                    new Telegram(config('telegram.bot.api_token'), config('telegram.bot.username')); // for Request
-                    $text = $channelPost->getCaption();
-                    $media[$messageId] = TelegramVideo::load($channelPost);
-
-                    break;
-                case 'text':
-                    $text = $channelPost->getText();
-                    break;
-                default:
-                    $text = $channelPost->getCaption();
-                    $problem = 'Unsupported type';
-            }
-
-            if (!empty($problem)) {
-                if (empty($mediaGroupId)) {
-                    throw new TelegramException($problem);
+                    Log::warning($messageId . ': the album is already out without this file, it goes out as a reply to the album');
+                    $replyToPostId = $album->getHead();
+                    $album = null;
                 }
-
-                // The album's other files still go out, also when this job is their head.
-                Log::error($messageId . ': ' . $problem);
-                $media[$messageId] = ['path' => null];
             }
 
-            if (!empty($mediaGroupId)) {
-                $slot = ['text' => $text, 'isHead' => $isGroupHead] + $media[$messageId];
-                $fill = static fn (array $group) => array_replace($group, [$messageId => $slot]);
-                $mediaGroup = $this->updateMediaGroup($mediaGroupId, $fill);
-
-                Log::info($messageId . ': ' . json_encode($mediaGroup[$messageId], JSON_UNESCAPED_UNICODE));
-
-                $itemCount = 0;
-                for ($i = 0; $i < ($isGroupHead && $this->hasVideo($mediaGroup) ? 10 : 4); $i++) {
-                    Sleep::for($isGroupHead ? 8 : 1)->seconds();
-                    $mediaGroup = Cache::get($mediaGroupId);
-                    foreach ($mediaGroup as $id => $item) {
-                        if (!array_key_exists('path', $item)) {
-                            // Two writes at once: only if this host holds a process up for longer than the lock lives.
-                            if ($id == $messageId) {
-                                $this->updateMediaGroup($mediaGroupId, $fill);
-                                Log::warning($messageId . ': media group collision. Fixing.');
-                            }
-
-                            continue 2;
-                        }
-                        if ($isGroupHead && $id != $messageId && $item['isHead']) {
-                            if ($id < $messageId) {
-                                $slot['isHead'] = false;
-                                $this->updateMediaGroup(
-                                    $mediaGroupId,
-                                    static fn (array $group) => array_replace($group, [$messageId => $slot])
-                                );
-                                Log::warning($messageId . ': media group collision. Resolving.');
-
-                                return;
-                            } else {
-                                Log::warning($messageId . ': media group collision. Waiting.');
-
-                                continue 2;
-                            }
-                        }
-                    }
-
-                    // Videos hold the workers for longer, so the jobs of an album's last items may still be queued when
-                    // all the items that have come are loaded: go on until two looks in a row find no new item.
-                    $isWaiting = $isGroupHead && $this->hasVideo($mediaGroup);
-                    if ($i > ($isWaiting ? 1 : 0) && (!$isWaiting || count($mediaGroup) == $itemCount)) {
-                        break;
-                    }
-                    $itemCount = count($mediaGroup);
-                }
-
-                if ($isGroupHead) {
-                    $text = '';
-                    ksort($mediaGroup);
-                    $first = true;
-                    foreach ($mediaGroup as $id => $item) {
-                        if (empty($text) && !empty($item['text'])) {
-                            $text = $item['text'];
-
-                            if ($first) {
-                                $mediaGroup[$id]['text'] = '';
-                            }
-
-                            break;
-                        }
-
-                        $first = false;
-                    }
-
-                    $media = $this->dropUnloaded($mediaGroup);
-                    if (empty($media)) {
-                        throw new TelegramException('No file of the album can be posted');
-                    }
-                } else {
+            if ($album) {
+                if (!$album->isHead()) {
                     return;
+                }
+
+                if (!$this->waitFor($album) && $this->round < self::MAX_ROUNDS) {
+                    // To the end of the queue, behind the jobs of the album's other items: they may need this worker.
+                    Log::info($messageId . ': the album still waits for files, round ' . $this->round);
+                    static::dispatch($channelPost, $this->forwards, $this->round + 1);
+
+                    return;
+                }
+
+                [$text, $media] = $album->take();
+                if (empty($media)) {
+                    throw new TelegramException('No file of the album can be posted');
                 }
             }
 
@@ -291,39 +195,93 @@ class ProcessTelegramChannelPost implements ShouldQueue
     }
 
     /**
-     * Changes the album in the cache in one step, so that two items that come at once don't overwrite each other. It is
-     * kept for longer than its head waits for the rest: 32 s, with a video 80 s.
+     * Loads the post's file.
+     *
+     * @return array the media item under the post's id, nothing for a text. An album's item without a file has a null
+     *     `path`: the album's other files still go out, also when this job is their head.
+     * @throws TelegramException when a post of its own has no file to send
      */
-    private function updateMediaGroup(string $mediaGroupId, callable $change): array
+    private function loadMedia(bool $isInAlbum): array
     {
-        return Cache::lock($mediaGroupId . ':lock', 5)->block(10, function () use ($mediaGroupId, $change) {
-            $mediaGroup = $change(Cache::get($mediaGroupId) ?? []);
-            Cache::put($mediaGroupId, $mediaGroup, $this->hasVideo($mediaGroup) ? 180 : 60);
+        $messageId = $this->channelPost->getMessageId();
+        $type = $this->channelPost->getType();
+        if ($type === 'text') {
+            return [];
+        }
 
-            return $mediaGroup;
-        });
-    }
+        $telegram = new Telegram(config('telegram.bot.api_token'), config('telegram.bot.username')); // for Request
+        if (TelegramVideo::find($this->channelPost)) {
+            $item = TelegramVideo::load($this->channelPost);
+        } elseif ($type === 'photo') {
+            $telegram->setDownloadPath(storage_path('app/public/telegram'));
+            $item = $this->loadPhoto();
+            $problem = 'File not found';
+        } else {
+            $problem = 'Unsupported type';
+        }
 
-    private function hasVideo(array $mediaGroup): bool
-    {
-        return in_array('video', array_column($mediaGroup, 'type'));
+        if (empty($item)) {
+            if (!$isInAlbum) {
+                throw new TelegramException($problem);
+            }
+
+            Log::error($messageId . ': ' . $problem);
+            $item = ['path' => null];
+        }
+
+        Log::info($messageId . ': ' . json_encode($item, JSON_UNESCAPED_UNICODE));
+
+        return [$messageId => $item];
     }
 
     /**
-     * The album without the items whose files have not come, so the others still go out. A video stays: at least its link
-     * can be posted.
+     * @return array|null the largest size of the photo
      */
-    private function dropUnloaded(array $mediaGroup): array
+    private function loadPhoto(): ?array
     {
-        foreach ($mediaGroup as $id => $item) {
-            if (!array_key_exists('path', $item)) {
-                Log::warning($id . ': not loaded in time, the album goes out without this file');
-            }
-            if (empty($item['path']) && ($item['type'] ?? null) !== 'video') {
-                unset($mediaGroup[$id]);
+        $maxSize = 0;
+        foreach ($this->channelPost->getPhoto() as $size) {
+            if ($size->getFileSize() > $maxSize) {
+                $maxSize = $size->getFileSize();
+                $photo = $size;
             }
         }
 
-        return $mediaGroup;
+        if (empty($photo)) {
+            return null;
+        }
+
+        for ($i = 0; $i <= 4; $i++) {
+            try {
+                $file = Request::getFile(['file_id' => $photo->getFileId()]);
+                if ($file->isOk() && Request::downloadFile($file->getResult())) {
+                    return [
+                        'url' => asset(Storage::url('telegram/' . $file->getResult()->getFilePath())),
+                        'path' => storage_path('app/public/telegram/' . $file->getResult()->getFilePath()),
+                    ];
+                }
+            } catch (Exception $e) {
+                Log::warning($this->channelPost->getMessageId() . ': photo not loaded, try ' . ($i + 1) . ': ' . Secrets::scrub($e->getMessage()));
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @return bool whether all the files of the album have come in this round
+     */
+    private function waitFor(TelegramAlbum $album): bool
+    {
+        for ($look = 1; $look <= self::LOOKS; $look++) {
+            Sleep::for(self::LOOK_PAUSE)->seconds();
+
+            // Two looks at least: the update of an album's last item may come only with the bot's next poll.
+            if ($album->isLoaded() && ($look > 1 || $this->round > 1)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

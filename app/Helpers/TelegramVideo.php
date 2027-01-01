@@ -127,13 +127,17 @@ class TelegramVideo
         $name = 'telegram/videos/' . basename($path);
         $copy = storage_path('app/public/' . $name);
 
+        // Under another name until it is complete: a copy cut short by a full disk must not pass for a good one next time.
+        $part = $copy . '.' . Str::lower(Str::random(6)) . '.part';
+
         try {
             File::makeDirectory(dirname($copy), 0755, true, true);
-            if (!File::isFile($copy) && !File::copy($path, $copy)) {
+            if (!File::isFile($copy) && !(File::copy($path, $part) && File::move($part, $copy))) {
                 throw new Exception('not copied');
             }
         } catch (Exception $e) {
             Log::error('Public copy of a video failed: ' . $e->getMessage());
+            File::delete($part);
 
             return null;
         }

@@ -5,6 +5,7 @@ namespace Tests\Unit\Social;
 use App\Bluesky;
 use App\Fediverse;
 use App\Friendica;
+use App\Helpers\TelegramVideo;
 use App\Models\Post;
 use App\Social;
 use Exception;
@@ -245,6 +246,7 @@ class VideoPostTest extends TestCase
             'daily limit' => [['app.bsky.video.uploadVideo' => fn () => Http::response(['error' => 'limit', 'message' => 'User has exceeded daily upload videos limit'], 401)], []],
             'not processed' => [['app.bsky.video.getJobStatus' => fn () => Http::response(['jobStatus' => ['jobId' => 'job1', 'state' => 'JOB_STATE_FAILED', 'error' => 'video_too_long']])], []],
             'never finished' => [['app.bsky.video.getJobStatus' => fn () => Http::response(['jobStatus' => ['jobId' => 'job1', 'state' => 'JOB_STATE_ENCODING']])], []],
+            'an answer of another shape' => [['describeRepo' => fn () => Http::response(['didDoc' => ['service' => [['id' => '#atproto_pds', 'serviceEndpoint' => ['x']]]]])], []],
             'no token' => [['getServiceAuth' => fn () => Http::response(['error' => 'BadRequest'], 400)], []],
             'service down' => [['app.bsky.video.uploadVideo' => fn () => Http::response('', 503)], []],
             'unknown format' => [[], ['mime' => 'video/x-matroska']],
@@ -316,6 +318,24 @@ class VideoPostTest extends TestCase
         $records = $this->records();
         $this->assertSame(['app.bsky.embed.video', 'app.bsky.embed.video'], array_map(fn ($record) => $record['embed']['$type'], $records));
         $this->assertSame('at://post/1', $records[1]['reply']['parent']['uri']);
+    }
+
+    public function test_a_part_of_a_thread_that_bluesky_refuses_does_not_take_the_next_ones_with_it(): void
+    {
+        $posts = 0;
+        $this->answer($this->blueskyAnswers(['createRecord' => function () use (&$posts) {
+            return ++$posts === 2
+                ? Http::response(['error' => 'InvalidRequest', 'message' => 'Could not find blob'], 400)
+                : Http::response(['uri' => "at://post/$posts", 'cid' => "cid$posts"]);
+        }]));
+
+        (new Bluesky(2))->post(['text' => 'Леви', 'language' => 'uk', 'post_id' => 100], [
+            20 => $this->photo(100), 21 => $this->video(), 22 => $this->photo(102),
+        ]);
+
+        $post = ['uri' => 'at://post/1', 'cid' => 'cid1'];
+        $this->assertSame(['root' => $post, 'parent' => $post], $this->records()[2]['reply']);
+        $this->assertSame([100 => 1, 102 => 2], $this->forwards());
     }
 
     public function test_bluesky_splits_photos_by_four_as_before(): void
@@ -436,6 +456,32 @@ class VideoPostTest extends TestCase
         $this->assertSame([100 => 1, 101 => 1], $this->forwards());
     }
 
+    public function test_a_server_busy_for_a_moment_still_gets_the_video(): void
+    {
+        $this->answer($this->fediverseAnswers('4.5.0', [
+            'api/v2/media' => Http::response(['id' => '7', 'url' => null], 202),
+            'api/v1/media/7' => Http::sequence()->push(['error' => 'Too many requests'], 429)->push('', 503)->push(['id' => '7'], 200),
+            'api/v1/statuses' => Http::sequence()->push(['error' => 'Too many requests'], 429)->push('', 503)->push(['id' => '900']),
+        ]));
+
+        (new Fediverse(1))->post(['text' => 'Лев', 'language' => 'uk', 'post_id' => 101], [21 => $this->video()]);
+
+        $this->assertSame(
+            array_fill(0, 3, ['status' => 'Лев', 'language' => 'uk', 'media_ids' => ['7']]),
+            $this->statuses()
+        );
+        $this->assertSame([101 => 1], $this->forwards());
+    }
+
+    public function test_a_post_without_a_video_is_sent_once_as_before(): void
+    {
+        $this->answer($this->fediverseAnswers('4.5.0', ['api/v1/statuses' => Http::response(['error' => 'Too many requests'], 429)]));
+
+        (new Fediverse(1))->post(['text' => 'Лев', 'language' => 'uk', 'post_id' => 100], [20 => $this->photo(100)]);
+
+        $this->assertCount(1, $this->statuses());
+    }
+
     public function test_a_server_that_refuses_the_file_gets_the_link(): void
     {
         $this->answer($this->fediverseAnswers('4.5.0', ['api/v2/media' => Http::response('Request Entity Too Large', 413)]));
@@ -453,6 +499,25 @@ class VideoPostTest extends TestCase
 
         $this->assertSame(['status' => "Лев\n\n" . self::LINK, 'language' => 'uk'], $this->statuses()[0]);
         $this->assertDirectoryDoesNotExist($this->storage . '/app/public');
+    }
+
+    public function test_a_public_copy_cut_short_is_not_taken_for_a_good_one(): void
+    {
+        $folder = $this->storage . '/app/public/telegram/videos';
+        $files = File::partialMock();
+        $files->shouldReceive('copy')->once()->andReturnUsing(function (string $from, string $to) {
+            file_put_contents($to, 'mp4');
+
+            return false;
+        });
+        $this->assertNull(TelegramVideo::publish($this->video()));
+        $this->assertSame([], glob($folder . '/*'));
+
+        File::clearResolvedInstances();
+        $this->app->forgetInstance('files');
+        $this->assertSame('https://api.example.com/storage/telegram/videos/21-abc.mp4', TelegramVideo::publish($this->video()));
+        $this->assertSame([$folder . '/21-abc.mp4'], glob($folder . '/*'));
+        $this->assertSame('mp4 bytes', file_get_contents($folder . '/21-abc.mp4'));
     }
 
     public function test_friendica_gets_video_tags(): void

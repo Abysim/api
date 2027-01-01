@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
+use Throwable;
 
 /**
  * Uploads videos through Bluesky's video service, which prepares them before the post is made: a post whose video the
@@ -50,9 +51,10 @@ class BlueskyVideoUploader
         }
 
         $deadline = time() + self::TIME_LIMIT;
+        // Throwable here and below: an answer of an unexpected shape must cost the video, not the whole post.
         try {
             $token = $this->getToken();
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
             Log::error('Bluesky video: no upload token: ' . $e->getMessage());
 
             return [];
@@ -69,7 +71,7 @@ class BlueskyVideoUploader
                 } else {
                     $jobs[$key] = $job->jobId;
                 }
-            } catch (Exception $e) {
+            } catch (Throwable $e) {
                 Log::error('Bluesky video: ' . basename($video['path']) . ' refused: ' . $e->getMessage());
             }
         }
@@ -170,7 +172,7 @@ class BlueskyVideoUploader
 
                 try {
                     $response = Http::timeout(self::STATUS_TIMEOUT)->get(self::SERVICE . 'app.bsky.video.getJobStatus', ['jobId' => $id]);
-                } catch (Exception $e) { // not only a ConnectionException: a connection reset half-way is another one
+                } catch (Throwable $e) { // not only a ConnectionException: a connection reset half-way is another one
                     Log::warning('Bluesky video: no job status: ' . $e->getMessage());
                     continue;
                 }

@@ -136,7 +136,7 @@ class Fediverse extends Social
         }
 
 
-        $result = $this->request('v1/statuses', $data);
+        $result = $this->postStatus($data, !empty($videoIds));
 
         // The server took the files but not the post: Mastodon, for example, has no posts with a video and images.
         if (!empty($videoIds) && !empty($result->error) && empty($result->id)) {
@@ -144,7 +144,7 @@ class Fediverse extends Social
             [$textData, $media] = $this->linkVideos($textData, $media, array_keys($videoIds));
             $data = array_merge($data, $this->getStatus($textData, $tags));
             $data['media_ids'] = array_values(array_diff($mediaIds, $videoIds));
-            $result = $this->request('v1/statuses', array_filter($data));
+            $result = $this->postStatus(array_filter($data));
         }
 
         if (!empty($result->id)) {
@@ -160,6 +160,26 @@ class Fediverse extends Social
         }
 
         return $result;
+    }
+
+    /**
+     * @param array $data
+     * @param bool $isPatient whether to try again when the server is busy: its videos are already there
+     *
+     * @return mixed
+     */
+    private function postStatus(array $data, bool $isPatient = false): mixed
+    {
+        for ($try = 1; ; $try++) {
+            $response = Http::withToken($this->connection->token)->post($this->connection->url . 'api/v1/statuses', $data);
+            // Only these two say that there is no post yet.
+            if (!$isPatient || $try > 2 || !in_array($response->status(), [429, 503])) {
+                return $response->object();
+            }
+
+            Log::warning('Post with a video: HTTP ' . $response->status() . ', trying again');
+            Sleep::for($try * 5)->seconds();
+        }
     }
 
     /**
@@ -212,8 +232,8 @@ class Fediverse extends Social
                 ->post($this->connection->url . 'api/v2/media', ['description' => $item['text'] ?? '']);
             $id = $response->object()->id ?? null;
 
-            // 202: uploaded, still to be processed; then 206 until it is done
-            while (!empty($id) && in_array($response->status(), [202, 206]) && time() < $deadline) {
+            // 202: uploaded, still to be processed; then 206 until it is done. The rest: the server is busy.
+            while (!empty($id) && in_array($response->status(), [202, 206, 429, 502, 503, 504]) && time() < $deadline) {
                 Sleep::for(2)->seconds();
                 try {
                     $response = Http::withToken($this->connection->token)
