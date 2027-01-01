@@ -445,7 +445,7 @@ class ProcessTelegramChannelPostTest extends TestCase
         $this->assertSame([22], array_keys($this->posted()['media']));
         $job = Queue::pushed(PostToSocial::class)->first();
         $this->assertSame('21', (string) (new ReflectionProperty($job, 'reply'))->getValue($job)->post_id);
-        $this->assertContains('22: the album is already out without this file, it goes out as a reply to the album', $log->lines);
+        $this->assertContains('22: the album is already out without this item, it goes out on its own', $log->lines);
 
         // Once, also when Telegram sends the update again.
         Queue::fake();
@@ -453,20 +453,27 @@ class ProcessTelegramChannelPostTest extends TestCase
         Queue::assertNothingPushed();
     }
 
-    public function test_an_item_without_a_file_that_comes_after_its_album_is_not_posted(): void
+    public function test_an_item_without_a_file_that_comes_after_its_album(): void
     {
         $this->fakeCaptions(1);
+        $this->postsTable();
+        $this->fileErrors['broken-id'] = 'Bad Request';
         $this->handle($this->photo('Леви'));
+
         Queue::fake();
-
-        $this->handle($this->albumVideo(null, ['file_size' => 30_000_000]), 22);
-
+        $this->handle($this->photo(null, 'broken-id'), 22);
         Queue::assertNothingPushed();
+
+        $this->handle($this->albumVideo(null, ['file_size' => 30_000_000]), 23);
+        $media = $this->posted()['media'];
+        $this->assertSame([23], array_keys($media));
+        $this->assertSame([null, 'https://t.me/lion/23'], [$media[23]['path'], $media[23]['link']]);
     }
 
     public function test_a_video_whose_link_is_out_does_not_follow_its_album(): void
     {
         $this->fakeCaptions(1);
+        $this->postsTable();
         $this->arrive([21 => $this->photo('Леви'), 22 => $this->albumVideo()]);
         $this->handle($this->photo('Леви'));
         for ($round = 2; $round <= 5; $round++) {
@@ -478,6 +485,20 @@ class ProcessTelegramChannelPostTest extends TestCase
         $this->handle($this->albumVideo(), 22);
 
         Queue::assertNothingPushed();
+    }
+
+    public function test_an_albums_items_go_out_in_the_order_of_their_posts(): void
+    {
+        $this->fakeCaptions(3);
+        $this->arrive([22 => $this->photo(), 23 => $this->photo(), 21 => $this->photo('Леви')]);
+        $this->handle($this->photo(), 23);
+        $this->handle($this->photo('Леви'));
+
+        $this->handle($this->photo(), 22);
+
+        ['text' => $text, 'media' => $media] = $this->posted();
+        $this->assertSame('Леви', $text);
+        $this->assertSame([21, 22, 23], array_keys($media));
     }
 
     public function test_an_album_goes_out_once(): void

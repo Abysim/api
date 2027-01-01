@@ -470,6 +470,8 @@ class VideoPostTest extends TestCase
             array_fill(0, 3, ['status' => 'Лев', 'language' => 'uk', 'media_ids' => ['7']]),
             $this->statuses()
         );
+        $keys = Http::recorded(fn (Request $r) => str_ends_with($r->url(), 'v1/statuses'))->map(fn (array $pair) => $pair[0]->header('Idempotency-Key')[0]);
+        $this->assertCount(1, $keys->unique());
         $this->assertSame([101 => 1], $this->forwards());
     }
 

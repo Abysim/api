@@ -111,11 +111,12 @@ class ProcessTelegramChannelPost implements ShouldQueue
                 $media = $this->loadMedia($album !== null);
 
                 if ($album && !$album->fill($media[$messageId])) {
-                    if (empty($media[$messageId]['path'])) {
+                    // Like an item on its own: a video without a file still has its link.
+                    if (empty($media[$messageId]['path']) && ($media[$messageId]['type'] ?? null) !== 'video') {
                         return;
                     }
 
-                    Log::warning($messageId . ': the album is already out without this file, it goes out as a reply to the album');
+                    Log::warning($messageId . ': the album is already out without this item, it goes out on its own');
                     $replyToPostId = $album->getHead();
                     $album = null;
                 }

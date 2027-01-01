@@ -18,8 +18,8 @@ use Longman\TelegramBot\Entities\Message;
  */
 class TelegramAlbum
 {
-    /** Kept for longer than the queue can hold up an item. After that a late item would be an album of its own. */
-    private const TTL = 3600;
+    /** Kept for longer than the queue can hold up an item (the longest jobs may take 2 hours). */
+    private const TTL = 12 * 3600;
 
     private function __construct(private readonly string $key, private readonly Message $post)
     {

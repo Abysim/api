@@ -170,8 +170,10 @@ class Fediverse extends Social
      */
     private function postStatus(array $data, bool $isPatient = false): mixed
     {
+        // A server that knows this header makes one post of all the tries.
+        $request = Http::withToken($this->connection->token)->withHeaders(['Idempotency-Key' => (string) Str::uuid()]);
         for ($try = 1; ; $try++) {
-            $response = Http::withToken($this->connection->token)->post($this->connection->url . 'api/v1/statuses', $data);
+            $response = $request->post($this->connection->url . 'api/v1/statuses', $data);
             // Only these two say that there is no post yet.
             if (!$isPatient || $try > 2 || !in_array($response->status(), [429, 503])) {
                 return $response->object();

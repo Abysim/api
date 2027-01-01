@@ -86,7 +86,7 @@ class TelegramCustomFetchCommand extends TelegramFetchCommand
                 // handleGetUpdates() also runs the handlers, and one that throws stops the
                 // batch. The update is recorded before its handler runs, so the next poll
                 // starts after it: retry at once rather than hold up the updates behind it
-                // (album photos wait only 32 s for each other). Only a new update id earns
+                // (an album waits only 16 s for updates that come later). Only a new update id earns
                 // this, so a failure that repeats without progress still backs off.
                 if ($reachedNewUpdate) {
                     continue;
