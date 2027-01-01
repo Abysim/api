@@ -211,8 +211,8 @@ Pet project that supports other projects. Laravel 10 API application.
 
 ### Other jobs (no AI models)
 - **`NewsJob`**: Wrapper calling `NewsController::process()`. `$tries=1`, `$timeout=3500`. Constructor: `__construct($load=false, $force=false, $lang=null, $publish=true)`. To manually dispatch for a specific language: `NewsJob::dispatch(true, true, 'uk', false)` — `$load` must be `true` to load news, `$force=true` bypasses the hourly schedule check (otherwise `shouldLoadNews()` may skip if already ran this hour), `$publish=false` to skip auto-publishing
-- **`ProcessTelegramChannelPost`**: Media group coordination via Cache. Photo download retry (5 attempts), media group wait loop (4 iterations with sleep)
-- **`PostToSocial`**: Posts to social platforms. No loops. `$timeout=180`
+- **`ProcessTelegramChannelPost`**: Media group coordination via Cache. Photo download retry (5 attempts), video download (2 attempts of 50 s), media group wait loop (4 iterations with sleep, 10 with a video). `$timeout=280`
+- **`PostToSocial`**: Posts to social platforms. `$timeout=280`: Bluesky and Fediverse may spend up to 200 s on the videos of a post. Keep both below `retry_after` (300 in `config/queue.php`), or the queue hands a running job to a second worker
 
 ## Telegram Album Publishing Pipeline
 
@@ -220,28 +220,39 @@ Telegram channel albums (media groups with N photos) fan out into N separate `ch
 
 ### 4-Stage Flow
 1. **Webhook fan-out**: Telegram delivers N `channel_post` messages (one per photo) sharing `media_group_id`. The Telegram custom-fetch scheduler dispatches N `ProcessTelegramChannelPost` jobs.
-2. **Cache rendezvous**: Each job reads `Cache::get($mediaGroupId)`. The first arrival elects itself "head" (`isHead=true`), creates the cache entry with a 60s TTL. Subsequent arrivals append their own `{isHead=false, text, url, path}` slot. See `app/Jobs/ProcessTelegramChannelPost.php:83-92`.
-3. **Head wait loop**: Head worker sleeps `8s × up to 4 iterations` (max ~32s), polling the cache each iteration for all slots to have `path` populated. Non-head workers sleep `1s × 4` and return after their own slot is filled. See `app/Jobs/ProcessTelegramChannelPost.php:148-207`.
-4. **Chain publish**: Head dispatches `PostToSocial` with the full assembled `$media` array. `Social::splitPost` (`app/Social.php:163-173`) chunks media into groups of `MAX_MEDIA_COUNT` (4 for Bluesky+Twitter), producing a chain of posts: first post carries the caption, subsequent posts carry 4 more photos each.
+2. **Cache rendezvous**: Each job reads `Cache::get($mediaGroupId)`. The first arrival elects itself "head" (`isHead=true`), creates the cache entry with a 60s TTL (180s with a video). Subsequent arrivals append their own `{isHead=false, text, url, path}` slot. See `ProcessTelegramChannelPost::updateMediaGroup()`.
+3. **Head wait loop**: Head worker sleeps `8s × up to 4 iterations` (max ~32s; 10 iterations, max ~80s, for an album with a video), polling the cache each iteration for all slots to have `path` populated. Non-head workers sleep `1s × 4` and return after their own slot is filled.
+4. **Chain publish**: Head dispatches `PostToSocial` with the full assembled `$media` array. `Social::splitPost` chunks media (`chunkMedia()`) into groups of `MAX_MEDIA_COUNT` (4 for Bluesky+Twitter), producing a chain of posts: first post carries the caption, subsequent posts carry 4 more photos each.
 
 ### Invariants — DO NOT BREAK
 Future changes to the queue worker pool, `ProcessTelegramChannelPost`, or `PostToSocial` must preserve:
 
 1. **Spawn-on-exit in `QueueWorkDynamic::handle()` `finally` block** — when the pool was at `--max-workers` AND jobs are still pending at exit time, the exiting worker MUST spawn a replacement. Without this, N-photo albums with N > max-workers drop the tail photos (the head's 32s cache wait expires before workers arrive to populate slots 7, 8, …). The spawn check (`count($pids) >= $maxWorkers && availableJobCount() > 0`) AND the self-removal from the PID list MUST run inside a single `withPidLock()` scope so concurrent exits can't each see count-at-cap independently and produce a burst of `spawnWorker()` forks — on 1GB bigcats a 6-wide spawn burst would peak process memory past the cPanel killer threshold. Startup-rejected workers (the `!registerWorker(...)` `return 0` at the top of `handle()`) correctly skip spawn-on-exit because they exit BEFORE the `try` block, so `finally` never runs.
-2. **Head wait ≥ 32s** (4 iterations × 8s sleep). Shorter = misses late photos under load. Longer is fine but adds webhook-to-post latency.
+2. **Head wait ≥ 32s** (4 iterations × 8s sleep; 10 iterations, at least 3 of them and until two looks in a row find no new item, once a slot says `type: video`: videos hold the workers, so an album's last jobs may start late). Shorter = misses late photos under load. Longer is fine but adds webhook-to-post latency.
 3. **`--max-workers` ≥ 4** in `Kernel.php` schedule. With fewer workers, even a 4-photo album saturates the pool and the head cannot advance.
 4. **`MAX_MEDIA_COUNT = 4`** in both `app/Bluesky.php` and `app/Twitter.php` matches the platform API limits — do not raise above platform caps.
-5. **Cache TTL 60s on `$mediaGroupId`** in `ProcessTelegramChannelPost` — must exceed the head's 32s wait plus network/download slack.
+5. **Cache TTL 60s on `$mediaGroupId`** in `ProcessTelegramChannelPost` (180s with a video) — must exceed the head's wait (32s, 80s with a video) plus network/download slack.
+
+### Videos
+- `App\Helpers\TelegramVideo` turns a video, a GIF (`animation`) or a round video message (`video_note`) into a media item `{type: video, path, link, mime, width, height, gif, preview}`. Telegram gives a bot files of up to **20 MB**: for a larger one `path` is null and the text goes out with a link to the Telegram post (a private channel has no such link). The alt text is made from the video's cover or Telegram's small frame.
+- Every album job writes its slot (`text`, for a video also `type` and `link`, no `path`) before the download, so the head knows what is coming. A slot is filled when it has the `path` key, null included: a photo that doesn't load is left out of the album, a video goes out as its link, also when the file of the head itself failed. Slots are changed only through `updateMediaGroup()` (a cache lock).
+- The file is streamed to `storage/app/telegram-videos/` (not public); files older than a day are deleted when the next video comes.
+- **Every network that doesn't take a video gets the text with the link** (`Social::linkVideos()`), and the log says why. X (`Twitter`) always gets the link.
+- **Bluesky** (`App\Services\Social\BlueskyVideoUploader`): a post holds images or one video, so a mixed album becomes a thread (`Bluesky::chunkMedia()`, the album's order is kept). Videos go through `video.bsky.app` before the first post is made, with a service token for the account's own server (PDS), and the post waits until they are processed. Bluesky's own limits (300 MB, 10 minutes, a number of videos a day, a confirmed email) are above Telegram's 20 MB.
+- **Fediverse**: the API of Friendica before 2024.08 takes only photos. Such a server gets a `[video]` tag with the address of a copy in `storage/app/public/telegram/videos/`: **don't delete these copies, the posts show the video from there**. A newer Friendica and other servers get the file itself (`/api/v2/media`), and no copy is kept. `Fediverse::getFriendicaVersion()` asks the server each time, so nothing has to be changed here after a Friendica update.
+- **Friendica** (the IFTTT addon): the same `[video]` tag.
 
 ### Symptom → Root-Cause Table
 | Symptom in X/Bluesky | Likely root cause | Where to look |
 |----------------------|------------------|---------------|
 | `N of M` photos posted, `M > N` | Worker pool exited at cap without spawning replacements | `QueueWorkDynamic::handle()` `finally` block — confirm `$shouldSpawnOnExit` + `spawnWorker()` still present |
-| All photos posted but as one non-chained long post | `splitPost` not chunking | `app/Social.php:163-173`; verify `MAX_MEDIA_COUNT` constant on subclass |
-| Caption appears on every post instead of the first only | Head's caption-hoisting loop broken | `ProcessTelegramChannelPost.php:186-203` |
-| Album posted twice (two heads) | `isHead` collision not resolved | `ProcessTelegramChannelPost.php:166-178` collision handler |
-| Entire album dropped silently | `$mediaGroupId` cache TTL expired before head finished waiting | Cache TTL at `ProcessTelegramChannelPost.php:86,90,144,160,169` |
-| Posts have empty/missing images | Photo download retry (5 attempts) exhausted OR `PHP_BINARY` regression in spawn `exec()` | `ProcessTelegramChannelPost.php:112-123`; `QueueWorkDynamic::spawnWorker()` |
+| All photos posted but as one non-chained long post | `splitPost` not chunking | `Social::chunkMedia()` and Bluesky's own one; verify `MAX_MEDIA_COUNT` constant on subclass |
+| Caption appears on every post instead of the first only | Head's caption-hoisting loop broken | `ProcessTelegramChannelPost::handle()`, the loop over the sorted album |
+| Album posted twice (two heads) | `isHead` collision not resolved | `ProcessTelegramChannelPost::handle()`, collision handler in the wait loop |
+| Entire album dropped silently | `$mediaGroupId` cache TTL expired before head finished waiting | `ProcessTelegramChannelPost::updateMediaGroup()`, `hasVideo()` |
+| Album without one of its photos | That photo's file did not load (`File not found` in the log) or its slot was not filled in time (`not loaded in time`) | `ProcessTelegramChannelPost::dropUnloaded()` |
+| A link to Telegram instead of a video | The file is over 20 MB or Telegram did not give it (`Telegram gives a bot only`, `not loaded, try`), or the network refused it (`Bluesky video:`, `Video upload problem:`) | the lines before `video(s) not posted to` in the log |
+| Posts have empty/missing images | Photo download retry (5 attempts) exhausted OR `PHP_BINARY` regression in spawn `exec()` | `ProcessTelegramChannelPost::handle()`, `case 'photo'`; `QueueWorkDynamic::spawnWorker()` |
 
 ## FlickrPhoto Deduplication
 - **Perceptual hashing** via `jenssegers/imagehash` (pHash algorithm) — 64-bit hash stored as signed `BIGINT` in `perceptual_hash` column on `flickr_photos`

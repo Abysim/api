@@ -57,6 +57,8 @@ class Twitter extends Social
         mixed $root = null,
         mixed $quote = null,
     ): mixed {
+        // Videos aren't uploaded to X: a link to the Telegram post goes there.
+        [$textData, $media] = $this->linkVideos($textData, $media);
         $text = $textData['text'] ?? '';
         $posts = $this->splitPost($text, $media);
         if (!empty($posts)) {
@@ -74,6 +76,7 @@ class Twitter extends Social
                 if (!empty($quote)) {
                     $quote = null;
                 }
+                unset($textData['linked_post_ids']);
                 $results[] = $result;
             }
             return $results;
@@ -128,7 +131,7 @@ class Twitter extends Social
                 'parent_post_id' => $reply ?? $result->data->id,
                 'root_post_id' => $root ?? $result->data->id,
             ]);
-            static::createPostForward($post->id, $textData['post_id'], array_column($media, 'post_id'));
+            static::createPostForward($post->id, $textData['post_id'], static::getPostIds($textData, $media));
         }
 
         return $result;
