@@ -26,6 +26,7 @@ use Longman\TelegramBot\Entities\ServerResponse;
 use Mockery;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\Attributes\TestWith;
 use ReflectionMethod;
 use RuntimeException;
 use Tests\TestCase;
@@ -117,11 +118,7 @@ class FlickrPhotoControllerProcessTest extends TestCase
         $this->news->shouldReceive('process')->byDefault();
         $this->app->instance(NewsController::class, $this->news);
 
-        $message = Mockery::mock(Message::class);
-        $message->shouldReceive('getMessageId')->andReturn(self::MESSAGE_ID);
-        $response = Mockery::mock(ServerResponse::class);
-        $response->shouldReceive('isOk')->andReturn(true);
-        $response->shouldReceive('getResult')->andReturn($message);
+        $response = $this->sentResponse();
         $this->telegram = Mockery::mock('alias:Longman\TelegramBot\Request');
         $this->telegram->shouldReceive('sendPhoto')->andReturn($response)->byDefault();
         $this->telegram->shouldReceive('editMessageReplyMarkup')->andReturn($response)->byDefault();
@@ -145,6 +142,17 @@ class FlickrPhotoControllerProcessTest extends TestCase
         });
 
         Log::spy();
+    }
+
+    private function sentResponse(): ServerResponse
+    {
+        $message = Mockery::mock(Message::class);
+        $message->shouldReceive('getMessageId')->andReturn(self::MESSAGE_ID);
+        $response = Mockery::mock(ServerResponse::class);
+        $response->shouldReceive('isOk')->andReturn(true);
+        $response->shouldReceive('getResult')->andReturn($message);
+
+        return $response;
     }
 
     protected function tearDown(): void
@@ -304,6 +312,123 @@ class FlickrPhotoControllerProcessTest extends TestCase
         $this->assertNull($error);
         $this->assertSame(self::CDN . "1_h.jpg", $photo->source_url);
         $this->assertSame(self::CDN . "1_z.jpg", $photo->thumbnail_url);
+    }
+
+    /**
+     * A picture whose hash depends on $seed, in every size, under a new name as Flickr gives a replaced file. The
+     * original is listed, but its file is refused.
+     */
+    private function replaceOnFlickr(int $id, int $seed): void
+    {
+        $sizes = [];
+        foreach (['m' => 240, 'z' => 640, 'h' => 1600] as $suffix => $width) {
+            $name = "{$id}_new_{$suffix}.jpg";
+            $this->putPicture($this->cdnPath($name), intdiv($width, 4), $seed);
+            $sizes[] = $this->sizeEntry($name, $width);
+        }
+        $this->sizes[$id] = [...$sizes, $this->sizeEntry("{$id}_new_o.jpg", 1900)];
+    }
+
+    private function putPicture(string $path, int $width, int $seed): void
+    {
+        $image = imagecreatetruecolor($width, $width);
+        for ($i = 0; $i < 16; $i++) {
+            $shade = crc32("$seed-$i") % 256;
+            $cell = intdiv($width, 4);
+            imagefilledrectangle($image, ($i % 4) * $cell, intdiv($i, 4) * $cell, ($i % 4 + 1) * $cell, (intdiv($i, 4) + 1) * $cell, imagecolorallocate($image, $shade, $shade, $shade));
+        }
+        File::ensureDirectoryExists(dirname($path));
+        imagejpeg($image, $path, 95);
+    }
+
+    private function approvedWithPicture(int $seed): FlickrPhoto
+    {
+        $photo = $this->makeApproved(1, ['message_id' => 5]);
+        $this->putPicture($photo->getFilePath(), 400, $seed);
+        $hash = (new ReflectionMethod(FlickrPhotoController::class, 'perceptualHash'))->invoke(new FlickrPhotoController(), $photo);
+        $photo->update(['perceptual_hash' => $hash]);
+
+        return $photo;
+    }
+
+    private function isAllowed(FlickrPhoto $photo): bool
+    {
+        return (new ReflectionMethod(FlickrPhotoController::class, 'isPublishingAllowed'))->invoke(new FlickrPhotoController(), $photo);
+    }
+
+    public function test_a_picture_replaced_after_the_approval_goes_back_to_review(): void
+    {
+        $photo = $this->approvedWithPicture(1);
+        $hash = $photo->perceptual_hash;
+        $this->replaceOnFlickr(1, 2);
+        $this->telegram->shouldReceive('deleteMessage')->once()->withArgs(fn ($data) => $data['message_id'] === 5)
+            ->andReturn($this->sentResponse());
+        $this->telegram->shouldReceive('sendPhoto')->once()->withArgs(fn ($data) => str_ends_with($data['photo'], '/1_new_h.jpg'))
+            ->andReturn($this->sentResponse());
+        $this->telegram->shouldReceive('sendMessage')->once()
+            ->withArgs(fn ($data) => str_starts_with($data['text'], 'The author replaced the picture') && $data['reply_to_message_id'] === self::MESSAGE_ID);
+
+        $this->assertFalse($this->isAllowed($photo));
+
+        $photo = FlickrPhoto::find(1);
+        $this->assertSame([FlickrPhotoStatus::PENDING_REVIEW, '1_new_h.jpg', self::MESSAGE_ID], [$photo->status, $photo->filename, $photo->message_id]);
+        $this->assertNotSame($hash, $photo->perceptual_hash);
+        $this->assertFileExists($photo->getFilePath());
+        $this->assertFileDoesNotExist(dirname($photo->getFilePath()) . '/1_h.jpg');
+    }
+
+    public function test_the_buttons_go_from_an_old_message_that_telegram_does_not_delete(): void
+    {
+        $photo = $this->approvedWithPicture(1);
+        $this->replaceOnFlickr(1, 2);
+        $this->telegram->shouldReceive('deleteMessage')->once()->andReturn($this->telegramResponse(false));
+        $this->telegram->shouldReceive('editMessageReplyMarkup')->once()
+            ->withArgs(fn ($data) => $data['message_id'] === 5 && json_encode($data['reply_markup']) === '{"inline_keyboard":[]}');
+        $this->telegram->shouldReceive('editMessageReplyMarkup')->withArgs(fn ($data) => $data['message_id'] === self::MESSAGE_ID);
+        $this->telegram->shouldReceive('sendMessage')->once();
+
+        $this->assertFalse($this->isAllowed($photo));
+
+        $this->assertSame(self::MESSAGE_ID, FlickrPhoto::find(1)->message_id);
+    }
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function test_a_replaced_picture_reaches_the_review_later_when_telegram_fails(bool $isUnreachable): void
+    {
+        $photo = $this->approvedWithPicture(1);
+        $this->replaceOnFlickr(1, 2);
+        $this->telegram->shouldReceive('sendMessage');
+        if ($isUnreachable) {
+            $this->telegram->shouldReceive('deleteMessage')->andThrow(new RuntimeException('Connection refused'));
+        } else {
+            $refused = $this->telegramResponse(false);
+            $this->telegram->shouldReceive('deleteMessage')->andReturn($this->telegramResponse(true));
+            $this->telegram->shouldReceive('sendPhoto')->times(3)->andReturn($refused, $refused, $this->sentResponse());
+        }
+
+        $this->assertFalse($this->isAllowed($photo));
+
+        $photo = FlickrPhoto::find(1);
+        $this->assertSame([FlickrPhotoStatus::PENDING_REVIEW, '1_new_h.jpg', null], [$photo->status, $photo->filename, $photo->message_id]);
+
+        (new ReflectionMethod(FlickrPhotoController::class, 'processPhotos'))->invoke(new FlickrPhotoController(), [$photo]);
+
+        $this->assertSame(self::MESSAGE_ID, FlickrPhoto::find(1)->message_id);
+    }
+
+    public function test_the_same_picture_under_a_new_name_is_published(): void
+    {
+        $photo = $this->approvedWithPicture(1);
+        $this->replaceOnFlickr(1, 1);
+        $this->telegram->shouldNotReceive('deleteMessage');
+        $this->telegram->shouldNotReceive('sendMessage');
+
+        $this->assertTrue($this->isAllowed($photo));
+
+        $this->assertSame([FlickrPhotoStatus::APPROVED, '1_h.jpg'], [$photo->status, $photo->filename]);
+        $this->assertSame([self::CDN . '1_new_h.jpg', self::CDN . '1_new_z.jpg'], [$photo->source_url, $photo->thumbnail_url]);
+        $this->assertSame(['1_h.jpg'], array_map('basename', File::files(dirname($photo->getFilePath()))));
     }
 
     public function test_photo_without_file_is_tried_for_publishing_once_per_run(): void

@@ -2,6 +2,7 @@
 
 namespace Tests\Unit\Jobs;
 
+use App\Enums\NewsStatus;
 use App\Jobs\CleanNewsContentJob;
 use App\Jobs\TranslateNewsJob;
 use App\Models\News;
@@ -12,6 +13,7 @@ use OpenAI\Laravel\Facades\OpenAI;
 use OpenAI\Responses\Chat\CreateResponse;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
 #[RunTestsInSeparateProcesses]
@@ -34,6 +36,7 @@ class CleanNewsContentJobTest extends TestCase
     {
         $defaults = [
             'id' => 1,
+            'status' => NewsStatus::PENDING_REVIEW,
             'platform' => 'FreeNews',
             'language' => 'en',
             'is_content_cleaned' => false,
@@ -470,7 +473,7 @@ class CleanNewsContentJobTest extends TestCase
     public function test_auto_cleans_content_and_does_not_dispatch_translate_for_uk(): void
     {
         $cleanedText = str_repeat('Очищений текст статті. ', 10);
-        $news = $this->makeNewsObject(['language' => 'uk']);
+        $news = $this->makeNewsObject(['language' => 'uk', 'publish_content' => 'Фото: ДСНС ' . $cleanedText . 'Читайте також: інша новина']);
         $this->mockNewsFind($news);
         $this->fakeOpenAiResponse($cleanedText);
 
@@ -480,6 +483,36 @@ class CleanNewsContentJobTest extends TestCase
         $this->assertSame($cleanedText, $news->publish_content);
         $this->assertTrue($news->is_content_cleaned);
         Queue::assertNothingPushed();
+    }
+
+    public function test_auto_keeps_the_approved_ukrainian_text_when_the_reply_adds_something(): void
+    {
+        $approved = str_repeat('Рись зняла фотопастка в лісі. ', 10);
+        $news = $this->makeNewsObject(['language' => 'uk', 'publish_content' => $approved]);
+        $this->mockNewsFind($news);
+        $this->fakeOpenAiResponse($approved . "\n\nПридбати шкуру рисі можна в нашій крамниці.");
+        Log::shouldReceive('warning')->once()->withArgs(fn ($msg) => str_contains($msg, 'added text'));
+
+        (new CleanNewsContentJob(1, 'auto'))->handle();
+
+        $this->assertSame($approved, $news->publish_content);
+        $this->assertTrue($news->is_content_cleaned);
+        Queue::assertNothingPushed();
+    }
+
+    #[TestWith([NewsStatus::APPROVED, false])]
+    #[TestWith([NewsStatus::PENDING_REVIEW, true])]
+    public function test_manual_takes_only_cuts_of_a_ukrainian_text_approved_meanwhile(NewsStatus $status, bool $isTaken): void
+    {
+        $text = str_repeat('Рись зняла фотопастка в лісі. ', 10);
+        $reply = trim($text . "\n\nПридбати шкуру рисі можна в нашій крамниці.");
+        $news = $this->makeNewsObject(['language' => 'uk', 'publish_content' => $text, 'status' => $status]);
+        $this->mockNewsFind($news);
+        $this->fakeOpenAiResponse($reply);
+
+        (new CleanNewsContentJob(1, 'manual'))->handle();
+
+        $this->assertSame([$isTaken ? $reply : $text, true], [$news->publish_content, $news->is_content_cleaned]);
     }
 
     // handle — AI returns insufficient content (fallback: mark cleaned with original)

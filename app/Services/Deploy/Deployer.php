@@ -14,6 +14,9 @@ use Symfony\Component\Process\Process;
  * read or written, except an untracked file at a path the update adds, which must already hold the same content.
  * A tracked file that differs from the commit on the server (an IDE upload, a hand edit) blocks the deploy, unless
  * it already holds exactly what the branch has: then the update leaves it as it is.
+ *
+ * The steps after the update are noted in pending.json before the code moves and struck off as they finish, so a deploy
+ * that failed or was killed half-way is finished by the next one, also when no new commit has come.
  */
 class Deployer
 {
@@ -51,6 +54,38 @@ class Deployer
         return $json === false ? null : json_decode($json, true);
     }
 
+    /**
+     * The steps an earlier deploy left undone: composer_install, migrate (it was asked to), new_migrations; null when
+     * the last one finished. config:cache is always among them.
+     */
+    private function pending(): ?array
+    {
+        $json = @file_get_contents("$this->stateDir/pending.json");
+        $pending = $json === false ? null : json_decode($json, true);
+
+        return is_array($pending) ? $pending + ['composer_install' => false, 'migrate' => false, 'new_migrations' => []] : null;
+    }
+
+    private function savePending(?array $pending): void
+    {
+        $file = "$this->stateDir/pending.json";
+        if ($pending === null) {
+            @unlink($file);
+        } elseif (@file_put_contents("$file.tmp", json_encode($pending)) === false || !@rename("$file.tmp", $file)) {
+            throw new RuntimeException("cannot write $file");
+        }
+    }
+
+    /** @return string[] the names of the steps in pending() */
+    private function steps(?array $pending): array
+    {
+        return $pending === null ? [] : array_values(array_filter([
+            $pending['composer_install'] ? 'composer install' : null,
+            $pending['migrate'] ? 'migrate' : null,
+            'config:cache',
+        ]));
+    }
+
     /** True while a deploy holds the lock. */
     public function isRunning(): bool
     {
@@ -66,7 +101,8 @@ class Deployer
 
     /**
      * Fetches the branch and says what a deploy would do: the commit on the server, the branch's commit, the commits
-     * and files between them, local changes to tracked files, and what blocks the deploy.
+     * and files between them, local changes to tracked files, what blocks the deploy, and the steps an earlier deploy
+     * left undone (unfinished), which the next one runs.
      */
     public function plan(): array
     {
@@ -78,6 +114,7 @@ class Deployer
         $head = $this->git(['rev-parse', 'HEAD']);
         $target = $this->git(['rev-parse', "refs/remotes/origin/$branch"]);
 
+        $pending = $this->pending();
         $plan = [
             'ok' => true,
             'branch' => $branch,
@@ -90,8 +127,9 @@ class Deployer
             'files' => [],
             'local_changes' => [],
             'blocked' => [],
-            'composer_install' => false,
-            'new_migrations' => [],
+            'unfinished' => $this->steps($pending),
+            'composer_install' => $pending['composer_install'] ?? false,
+            'new_migrations' => $pending['new_migrations'] ?? [],
         ];
 
         $isAncestor = $head === $target || $this->gitStatus(['merge-base', '--is-ancestor', $head, $target]) === 0;
@@ -107,8 +145,9 @@ class Deployer
                 if (in_array($path, ['composer.json', 'composer.lock'], true)) {
                     $plan['composer_install'] = true;
                 }
-                if ($status === 'A' && str_starts_with($path, 'database/migrations/')) {
-                    $plan['new_migrations'][] = basename($path, '.php');
+                $migration = basename($path, '.php');
+                if ($status === 'A' && str_starts_with($path, 'database/migrations/') && !in_array($migration, $plan['new_migrations'], true)) {
+                    $plan['new_migrations'][] = $migration;
                 }
             }
         }
@@ -144,7 +183,7 @@ class Deployer
         $summary = ['started_at' => now()->toIso8601String(), 'dry_run' => $dryRun];
         try {
             $plan = $this->plan();
-            $summary += array_intersect_key($plan, array_flip(['deployed', 'latest', 'commits', 'files', 'local_changes', 'blocked', 'composer_install', 'new_migrations']));
+            $summary += array_intersect_key($plan, array_flip(['deployed', 'latest', 'commits', 'files', 'local_changes', 'blocked', 'unfinished', 'composer_install', 'new_migrations']));
 
             if (!empty($plan['blocked'])) {
                 $this->say('Deploy refused:');
@@ -152,15 +191,31 @@ class Deployer
 
                 return $this->finish($summary + ['result' => 'refused']);
             }
-            if ($plan['up_to_date']) {
+            $before = $this->pending();
+            $later = !$migrate && ($before['migrate'] ?? false) ? array_diff($plan['new_migrations'], $before['new_migrations']) : [];
+            if ($later) {
+                // migrate runs everything there is, and nobody has asked for these yet.
+                $this->say('Deploy refused: an earlier deploy was asked to migrate and did not finish, and there are later migrations now: '
+                    . implode(', ', $later) . '. Deploy with migrate to run them all.');
+
+                return $this->finish($summary + ['result' => 'refused', 'reason' => 'later migrations need migrate: ' . implode(', ', $later)]);
+            }
+            if ($plan['up_to_date'] && !$plan['unfinished']) {
                 $this->say("Up to date at {$plan['deployed']}.");
 
                 return $this->finish($summary + ['result' => 'up_to_date']);
             }
-            $this->say("{$plan['deployed']} -> {$plan['latest']}, " . count($plan['commits']) . ' commit(s):');
-            array_map(fn ($c) => $this->say("  $c"), $plan['commits']);
-            foreach ($plan['local_changes'] as $path => $state) {
-                $this->say("  $path is already as on {$plan['branch']} on the server");
+            if ($plan['unfinished']) {
+                $this->say('An earlier deploy did not finish, still to run: ' . implode(', ', $plan['unfinished']) . '.');
+            }
+            if ($plan['up_to_date']) {
+                $this->say("The code is up to date at {$plan['deployed']}.");
+            } else {
+                $this->say("{$plan['deployed']} -> {$plan['latest']}, " . count($plan['commits']) . ' commit(s):');
+                array_map(fn ($c) => $this->say("  $c"), $plan['commits']);
+                foreach ($plan['local_changes'] as $path => $state) {
+                    $this->say("  $path is already as on {$plan['branch']} on the server");
+                }
             }
             if ($dryRun) {
                 $this->say('Dry run: nothing changed.' . ($plan['composer_install'] ? ' Would run composer install.' : '')
@@ -175,11 +230,10 @@ class Deployer
             $target = $plan['latest_sha'];
             // Loads the logger before the code under this process changes.
             Log::info("deploy: updating {$plan['deployed']} -> {$plan['latest']}");
+            $migrate = $migrate || ($before['migrate'] ?? false);
+            $pending = ['composer_install' => $plan['composer_install'], 'migrate' => $migrate, 'new_migrations' => $plan['new_migrations']];
             $step = 'git';
-            if ($plan['local_changes'] === []) {
-                // git itself refuses if anything changed since the plan.
-                $this->git(['merge', '--ff-only', '--quiet', $target]);
-            } else {
+            if (!$plan['up_to_date'] && $plan['local_changes'] !== []) {
                 // Every local change already holds the branch's content (checked again right now), so a hard
                 // reset to the branch changes no file's content. Untracked files outside the update stay.
                 $now = $this->localChanges($head, $target);
@@ -190,9 +244,18 @@ class Deployer
 
                     return $this->finish(['result' => 'refused', 'local_changes' => $now, 'blocked' => $blocked] + $summary);
                 }
-                $this->git(['reset', '--hard', '--quiet', $target]);
             }
-            $this->say('Code updated to ' . $this->commit($this->git(['rev-parse', 'HEAD'])) . '.');
+            $this->savePending($pending);
+            if (!$plan['up_to_date']) {
+                try {
+                    // Without local changes git itself refuses if anything changed since the plan.
+                    $this->git($plan['local_changes'] === [] ? ['merge', '--ff-only', '--quiet', $target] : ['reset', '--hard', '--quiet', $target]);
+                } catch (RuntimeException $e) {
+                    $this->savePending($before);
+                    throw $e;
+                }
+                $this->say('Code updated to ' . $this->commit($this->git(['rev-parse', 'HEAD'])) . '.');
+            }
 
             $migrated = false;
             try {
@@ -200,27 +263,33 @@ class Deployer
                     $step = 'composer install';
                     $this->say('composer install --no-dev ...');
                     $this->run([$this->php(), $this->composer(), 'install', '--no-dev', '--no-interaction', '--no-progress', '--prefer-dist', '--optimize-autoloader'], 900);
+                    $this->savePending($pending = ['composer_install' => false] + $pending);
                 }
                 if ($migrate) {
                     $step = 'migrate';
                     $this->say('php artisan migrate --force ...');
                     $this->run([$this->php(), "$this->root/artisan", 'migrate', '--force'], 300);
                     $migrated = true;
+                    $this->savePending($pending = ['migrate' => false, 'new_migrations' => []] + $pending);
                 } elseif ($plan['new_migrations']) {
                     $this->say('New migrations were not run: ' . implode(', ', $plan['new_migrations']) . '.');
                 }
                 // Also needed after composer install: its filament:upgrade script clears the config cache.
                 $step = 'config:cache';
                 $this->run([$this->php(), "$this->root/artisan", 'config:cache'], 300);
+                $this->savePending(null);
             } catch (RuntimeException $e) {
                 $this->say("Failed at $step: " . $e->getMessage());
-                $this->say("The code is at the new commit; the previous one was {$plan['deployed']}.");
+                if (!$plan['up_to_date']) {
+                    $this->say("The code is at the new commit; the previous one was {$plan['deployed']}.");
+                }
+                $this->say('The next deploy runs what is left: ' . implode(', ', $this->steps($pending)) . '.');
 
-                return $this->finish($summary + ['result' => 'failed', 'failed_step' => $step, 'migrated' => $migrated]);
+                return $this->finish(['result' => 'failed', 'failed_step' => $step, 'migrated' => $migrated, 'unfinished' => $this->steps($pending)] + $summary);
             }
             $this->say('Deployed. Queue workers take the new code within about a minute.');
 
-            return $this->finish($summary + ['result' => 'deployed', 'migrated' => $migrated]);
+            return $this->finish(['result' => 'deployed', 'migrated' => $migrated, 'unfinished' => []] + $summary);
         } catch (RuntimeException $e) {
             $this->say('Failed: ' . $e->getMessage());
 

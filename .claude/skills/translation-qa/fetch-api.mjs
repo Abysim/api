@@ -38,6 +38,9 @@ function readToken() {
 const TOK = readToken();
 if (!TOK) { console.error(JSON.stringify({ ok: false, error: 'no TQA_API_TOKEN (set env or add to project .env)' })); process.exit(2); }
 
+// Not e.message: it holds curl's whole command line, the token included.
+const curlError = (e) => 'curl failed: ' + (String(e.stderr || '').trim() || e.code || `exit ${e.status}`);
+
 const url = `${baseUrl}/news/${id}/translation`;
 let code;
 try {
@@ -48,7 +51,7 @@ try {
     '-H', `Authorization: Bearer ${TOK}`, '-H', 'Accept: application/json', url,
   ], { encoding: 'utf8' }).trim();
 } catch (e) {
-  console.error(JSON.stringify({ ok: false, error: 'curl failed: ' + (e.shortMessage || e.message) })); process.exit(1);
+  console.error(JSON.stringify({ ok: false, error: curlError(e) })); process.exit(1);
 }
 
 let d;

@@ -3,6 +3,7 @@
 namespace App\Mcp\Tools;
 
 use App\Enums\NewsStatus;
+use App\Helpers\FileHelper;
 use App\Http\Controllers\NewsController;
 use App\Jobs\TranslateNewsJob;
 use App\Models\News;
@@ -36,8 +37,8 @@ class NewsActionTool extends BigCatsTool
         9 => ['restore'],
     ];
 
-    /** Available in any state: the admin's Delete, the bot's text commands, the artisan command and the reset procedure. */
-    private const ANY = ['delete_record', 'title', 'tags', 'image', 'republish', 'full_reset'];
+    /** Available in any state: the admin's Delete, the bot's text commands and the reset procedure. */
+    private const ANY = ['delete_record', 'title', 'tags', 'image', 'full_reset'];
 
     public function handle(Request $request, NewsController $controller): Response
     {
@@ -54,6 +55,10 @@ class NewsActionTool extends BigCatsTool
         $action = $v['action'];
         if (!in_array($action, $this->available($news), true)) {
             return Response::error("news {$news->id} (status {$news->status->value}): no $action button in this state");
+        }
+
+        if ($action === 'image' && !FileHelper::isPublicUrl($v['value'])) {
+            return Response::error('image must be an http(s) address on a public host');
         }
 
         $post = $news->message_id;
@@ -126,6 +131,10 @@ class NewsActionTool extends BigCatsTool
     {
         $status = $news->status;
         $actions = array_merge(self::ANY, self::ADMIN[$status->value] ?? []);
+        // Updates what is on the site already, also after a full_reset; a first publication is publishArticle's.
+        if ($status === NewsStatus::PUBLISHED || !empty($news->published_url)) {
+            $actions[] = 'republish';
+        }
         if (in_array($status, [NewsStatus::PENDING_REVIEW, NewsStatus::BEING_PROCESSED], true)) {
             $actions = array_merge($actions, NewsReviewKeyboard::actions($news));
         }

@@ -5,7 +5,8 @@ use Illuminate\Support\Facades\Route;
 use Longman\TelegramBot\Telegram;
 
 Route::post('/telegram/webhook/{token}', static function (Telegram $bot, $token) {
-    if ($token != config('telegram.bot.api_token')) {
+    $expected = (string) config('telegram.bot.api_token');
+    if ($expected === '' || !hash_equals($expected, (string) $token)) {
         abort(400);
     }
 

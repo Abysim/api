@@ -41,7 +41,7 @@ class QueueJobsTool extends BigCatsTool
                     'uuid' => $j->uuid,
                     ...$this->describe($j->payload),
                     'failed_at' => (string) $j->failed_at,
-                    'untrusted_error' => Secrets::scrub(mb_strimwidth((string) strtok((string) $j->exception, "\n"), 0, 1000, '…')),
+                    'untrusted_error' => mb_strimwidth((string) Secrets::scrub((string) strtok((string) $j->exception, "\n")), 0, 1000, '…'),
                 ])->all());
             case 'delete':
                 $deleted = DB::table('jobs')->where('id', $v['id'])->delete();

@@ -51,6 +51,9 @@ class NewsController extends Controller
 
     private const MAX_CONSECUTIVE_FAILURES = 3;
 
+    /** How much of an article's text a classification reads, in characters: a long page is paid for up to 4 times. */
+    private const CLASSIFIED_LENGTH = 20000;
+
     private array $species = [];
 
     private array $tags = [];
@@ -926,7 +929,7 @@ class NewsController extends Controller
                             'role' => 'system',
                             'content' => static::getPrompt($term)
                         ],
-                        ['role' => 'user', 'content' => $model->title . "\n\n" . $model->content]
+                        ['role' => 'user', 'content' => $model->title . "\n\n" . Str::substr($model->content, 0, self::CLASSIFIED_LENGTH)]
                     ],
                 ];
                 if ($i < 2) {
@@ -1308,7 +1311,12 @@ class NewsController extends Controller
             try {
                 // An image uploaded on the review page is read from its file, not fetched from our own address.
                 $upload = $model->uploadedMediaPath();
-                $file = $upload !== null ? File::get($upload) : Http::timeout(4)->get($model->media)->body();
+                $file = null;
+                if ($upload !== null) {
+                    $file = File::get($upload);
+                } elseif (FileHelper::isPublicUrl($model->media)) {
+                    $file = FileHelper::request(4, FileHelper::MAX_IMAGE_BYTES)->get($model->media)->body();
+                }
                 if (!empty($file)) {
                     $extension = FileHelper::imageExtension($file);
                     if ($extension !== null) {
@@ -1372,19 +1380,27 @@ class NewsController extends Controller
         foreach ($parts as $key => $part) {
             $newText = $text ? $text . "\n\n" . $part : $part;
             if (Str::length($newText) > 4000 || $key == count($parts) - 1) {
-                Request::sendMessage([
-                    'chat_id' => $message->getChat()->getId(),
-                    'reply_to_message_id' => $message->getMessageId(),
-                    'text' => "```\n$text\n```",
-                    'parse_mode' => 'Markdown',
-                    'reply_markup' => new InlineKeyboard([
-                        [
-                            'text' => 'Edit',
-                            'switch_inline_query_current_chat' => 'news_content ' . $model->id . ' ' . $i . ' '
-                        ],
-                        ['text' => '❌Delete', 'callback_data' => 'delete'],
-                    ]),
-                ]);
+                // A code block set by its place, not by Markdown, so that backticks in the text can't end it.
+                foreach (mb_str_split(trim($text), 4096) as $chunk) {
+                    Request::sendMessage([
+                        'chat_id' => $message->getChat()->getId(),
+                        'reply_to_message_id' => $message->getMessageId(),
+                        'text' => $chunk,
+                        // Telegram counts in UTF-16 units.
+                        'entities' => [[
+                            'type' => 'pre',
+                            'offset' => 0,
+                            'length' => intdiv(strlen(mb_convert_encoding($chunk, 'UTF-16LE', 'UTF-8')), 2),
+                        ]],
+                        'reply_markup' => new InlineKeyboard([
+                            [
+                                'text' => 'Edit',
+                                'switch_inline_query_current_chat' => 'news_content ' . $model->id . ' ' . $i . ' '
+                            ],
+                            ['text' => '❌Delete', 'callback_data' => 'delete'],
+                        ]),
+                    ]);
+                }
 
                 $i++;
                 $text = $part;

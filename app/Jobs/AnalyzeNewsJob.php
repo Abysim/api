@@ -16,11 +16,13 @@ use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use Longman\TelegramBot\Entities\InlineKeyboard;
 use Longman\TelegramBot\Exception\TelegramException;
 use Longman\TelegramBot\Request;
 use OpenAI\Laravel\Facades\OpenAI;
+use Throwable;
 
 class AnalyzeNewsJob implements ShouldQueue
 {
@@ -35,6 +37,16 @@ class AnalyzeNewsJob implements ShouldQueue
     public int $timeout = self::TIMEOUT;
 
     public const CACHE_KEY_PREFIX = 'analyze_job_state_';
+
+    /** How many batches in a row may run out of time for one item: each one is paid for anew. */
+    public const MAX_TIMEOUTS = 3;
+
+    public const TIMEOUTS_KEY_PREFIX = 'analyze_job_timeouts_';
+
+    /** How many times in a row a killed job is taken up again: every new start pays for the current try anew. */
+    public const MAX_RESUMES = 5;
+
+    public const RESUMES_KEY_PREFIX = 'analyze_job_resumes_';
 
     public function __construct(private readonly int $id)
     {
@@ -59,6 +71,11 @@ class AnalyzeNewsJob implements ShouldQueue
                     return;
                 }
                 // Original worker is dead — resume this job
+                if ($this->countOneMore(self::RESUMES_KEY_PREFIX) > self::MAX_RESUMES) {
+                    Log::warning("$model->id: News analysis stopped: killed " . (self::MAX_RESUMES + 1) . ' times in a row');
+                    $this->stop($model, 'Analysis stopped: the job was killed ' . (self::MAX_RESUMES + 1) . ' times in a row');
+                    return;
+                }
                 $resumeState = $state;
                 $model->touch();
                 Log::warning("$model->id: Resuming orphaned analysis job, cached state: " . json_encode($state));
@@ -109,6 +126,12 @@ class AnalyzeNewsJob implements ShouldQueue
 
         $startI = $resumeState['i'] ?? 0;
         for ($i = $startI; $i < 4; $i++) {
+            // Declined between two tries: the rest needn't be paid for.
+            if ($i > $startI && !$this->isBeingProcessed()) {
+                $this->clearState();
+                return;
+            }
+
             try {
                 Log::info("$model->id: News analysis $model->analysis_count $i");
 
@@ -231,14 +254,9 @@ class AnalyzeNewsJob implements ShouldQueue
                             }
                         } elseif ($elapsed >= self::TIMEOUT) {
                             Log::warning("$model->id: News analysis batch timeout on resume $model->analysis_count $i, elapsed {$elapsed}s");
-                            $this->anthropicHttp()
-                                ->post('https://' . config('services.anthropic.api_endpoint') . '/messages/batches/' . $batchId . '/cancel')
-                                ->object();
+                            $this->cancelBatch($batchId);
 
-                            $model->status = NewsStatus::PENDING_REVIEW;
-                            $model->save();
-                            $this->clearState();
-                            AnalyzeNewsJob::dispatch($model->id);
+                            $this->restartAfterTimeout($model);
                             break;
                         }
                     }
@@ -293,7 +311,7 @@ class AnalyzeNewsJob implements ShouldQueue
                             : $startTime->timestamp;
 
                         for ($j = $startJ; $j < intdiv($this->timeout, $sleep); $j++) {
-                            sleep($sleep);
+                            Sleep::for($sleep)->seconds();
 
                             $this->saveState([
                                 'i' => $i,
@@ -352,21 +370,21 @@ class AnalyzeNewsJob implements ShouldQueue
                     }
 
                     if (empty($this->anthropicText($response ?? null))) {
-                        Log::warning("$model->id: News analysis batch without result $model->analysis_count $i");
+                        // A finished answer without text (a refusal, all tokens spent on thinking) is a failed try, not a
+                        // timeout: the next $i, then OpenRouter, then the note below.
+                        if (
+                            is_array($response->content ?? null)
+                            || in_array($response->processing_status ?? null, ['ended', 'canceling'], true)
+                        ) {
+                            throw new Exception('batch finished without text, stop_reason: ' . ($response->stop_reason ?? 'none'));
+                        }
+
+                        Log::warning("$model->id: News analysis batch timeout $model->analysis_count $i");
                         if (!empty($batchId)) {
-                            $this->anthropicHttp()
-                                ->post('https://' . config('services.anthropic.api_endpoint') . '/messages/batches/' . $batchId . '/cancel')
-                                ->object();
+                            $this->cancelBatch($batchId);
                         }
 
-                        $model->status = NewsStatus::PENDING_REVIEW;
-                        $model->save();
-                        $this->clearState();
-                        if (!isset($response->processing_status) || $response->processing_status == 'in_progress') {
-                            Log::warning("$model->id: News analysis batch timeout $model->analysis_count $i");
-                            AnalyzeNewsJob::dispatch($model->id);
-                        }
-
+                        $this->restartAfterTimeout($model);
                         break;
                     }
                 } else {
@@ -386,52 +404,44 @@ class AnalyzeNewsJob implements ShouldQueue
                     . json_encode($response, JSON_UNESCAPED_UNICODE)
                 );
 
-                $content = $this->anthropicText($response) ?? $response->choices[0]->message->content ?? null;
-                if (!empty($content)) {
-                    $model->refresh();
-                    if ($model->status != NewsStatus::BEING_PROCESSED) {
-                        Log::warning("AnalyzeNewsJob {$model->id}: status changed to {$model->status->name} during analysis, aborting");
-                        $this->clearState();
-                        return;
-                    }
-                    $content = trim(Str::after($content, '</think>'), "#* \n\r\t\v\0");
-                    if (Str::substr($content, 0, 2) != 'Ні' && Str::substr($content, 0, 3) != 'Так') {
-                        if (Str::contains($content, 'Так.')) {
-                            $content = 'Так.' . Str::after($content, 'Так.') . Str::before($content, 'Так.');
-                        } elseif (Str::contains($content, 'Ні.')) {
-                            $content = 'Ні.' . Str::after($content, 'Ні.') . Str::before($content, 'Ні.');
-                        }
-                    }
+                $content = (string) ($this->anthropicText($response) ?? $response->choices[0]->message->content ?? '');
+                $content = trim(Str::after($content, '</think>'), "#* \n\r\t\v\0");
+                if ($content === '') {
+                    throw new Exception('answer without text');
+                }
 
-                    if ($i > 0 || !$model->is_deep && !$isOA || Str::substr($content, 0, 2) != 'Ні') {
-                        $totalTokens = $response->usage->totalTokens ?? $response->usage->total_tokens ?? 0;
-                        if ($totalTokens > $model->max_tokens) {
-                            $model->max_tokens = $totalTokens;
-                        }
-
-                        $model->analysis = $content;
-                        $model->status = NewsStatus::PENDING_REVIEW;
-                        $model->analysis_count = $model->analysis_count + 1;
-                        $model->previous_analysis = null;
-                        $model->save();
-                        $this->clearState();
+                $model->refresh();
+                if ($model->status != NewsStatus::BEING_PROCESSED) {
+                    Log::warning("AnalyzeNewsJob {$model->id}: status changed to {$model->status->name} during analysis, aborting");
+                    $this->clearState();
+                    return;
+                }
+                if (Str::substr($content, 0, 2) != 'Ні' && Str::substr($content, 0, 3) != 'Так') {
+                    if (Str::contains($content, 'Так.')) {
+                        $content = 'Так.' . Str::after($content, 'Так.') . Str::before($content, 'Так.');
+                    } elseif (Str::contains($content, 'Ні.')) {
+                        $content = 'Ні.' . Str::after($content, 'Ні.') . Str::before($content, 'Ні.');
                     }
                 }
-            } catch (Exception $e) {
-                Log::error("$model->id: News analysis $model->analysis_count $i fail: {$e->getMessage()}");
-                if ($i < 3) {
-                    sleep(30);
-                } else {
+
+                if ($i > 0 || !$model->is_deep && !$isOA || Str::substr($content, 0, 2) != 'Ні') {
+                    $totalTokens = $response->usage->totalTokens ?? $response->usage->total_tokens ?? 0;
+                    if ($totalTokens > $model->max_tokens) {
+                        $model->max_tokens = $totalTokens;
+                    }
+
+                    $model->analysis = $content;
                     $model->status = NewsStatus::PENDING_REVIEW;
+                    $model->analysis_count = $model->analysis_count + 1;
+                    $model->previous_analysis = null;
                     $model->save();
                     $this->clearState();
-
-                    Request::sendMessage([
-                        'chat_id' => explode(',', config('telegram.admins'))[0],
-                        'reply_to_message_id' => $model->message_id,
-                        'text' => 'Analysis failed',
-                        'reply_markup' => new InlineKeyboard([['text' => '❌Delete', 'callback_data' => 'delete']]),
-                    ]);
+                    $this->forgetCounts();
+                }
+            } catch (Throwable $e) {
+                Log::error("$model->id: News analysis $model->analysis_count $i fail: {$e->getMessage()}");
+                if ($i < 3) {
+                    Sleep::for(30)->seconds();
                 }
             }
 
@@ -483,7 +493,102 @@ class AnalyzeNewsJob implements ShouldQueue
             }
         }
 
+        // All tries used, by errors or by answers without text: left in processing, news:resume-orphaned would start
+        // the item again every two hours.
+        if ($i >= 4 && empty($model->analysis)) {
+            $this->stop($model, 'Analysis failed');
+        }
+
         $this->clearState();
+    }
+
+    /**
+     * Starts the analysis again when a batch did not finish in time, at most MAX_TIMEOUTS batches in a row; then the
+     * item waits for the user, with a note.
+     */
+    private function restartAfterTimeout(News $model): void
+    {
+        $timeouts = $this->countOneMore(self::TIMEOUTS_KEY_PREFIX);
+        if ($timeouts >= self::MAX_TIMEOUTS) {
+            Log::warning("$model->id: News analysis stopped: $timeouts batches in a row ran out of time");
+            $this->stop($model, "Analysis stopped: $timeouts batches in a row ran out of time");
+        } elseif ($this->backToReview($model)) {
+            AnalyzeNewsJob::dispatch($model->id);
+        }
+    }
+
+    private function countOneMore(string $keyPrefix): int
+    {
+        Cache::add($keyPrefix . $this->id, 0, now()->addWeek());
+
+        return (int) Cache::increment($keyPrefix . $this->id);
+    }
+
+    private function forgetCounts(): void
+    {
+        Cache::forget(self::TIMEOUTS_KEY_PREFIX . $this->id);
+        Cache::forget(self::RESUMES_KEY_PREFIX . $this->id);
+    }
+
+    private function cancelBatch(string $batchId): void
+    {
+        try {
+            $this->anthropicHttp()
+                ->post('https://' . config('services.anthropic.api_endpoint') . '/messages/batches/' . $batchId . '/cancel');
+        } catch (Throwable $e) {
+            Log::warning("$this->id: News analysis batch not cancelled: {$e->getMessage()}");
+        }
+    }
+
+    /**
+     * Ends the analysis with a note under the item's review message. Telegram's errors stay here: thrown on, they would
+     * count as a failed try, or as a failed job that the queue runs again, and the next paid try would start.
+     */
+    private function stop(News $model, string $text): void
+    {
+        $this->forgetCounts();
+        if (!$this->backToReview($model)) {
+            return;
+        }
+        try {
+            Request::sendMessage([
+                'chat_id' => explode(',', config('telegram.admins'))[0],
+                'reply_to_message_id' => $model->message_id,
+                'text' => $text,
+                'reply_markup' => new InlineKeyboard([['text' => '❌Delete', 'callback_data' => 'delete']]),
+            ]);
+        } catch (Throwable $e) {
+            Log::error("$model->id: Failed to send the analysis note: {$e->getMessage()}");
+        }
+    }
+
+    /** Puts the item back into review; false when it left processing meanwhile (declined, deleted). */
+    private function backToReview(News $model): bool
+    {
+        $this->clearState();
+        if (!$this->isBeingProcessed()) {
+            return false;
+        }
+        $model->status = NewsStatus::PENDING_REVIEW;
+        try {
+            $model->save();
+        } catch (Throwable $e) {
+            // The row is saved: what failed is the update of the review message.
+            Log::error("$model->id: Review message not updated after the analysis: {$e->getMessage()}");
+        }
+
+        return true;
+    }
+
+    private function isBeingProcessed(): bool
+    {
+        $status = News::find($this->id)?->status;
+        if ($status === NewsStatus::BEING_PROCESSED) {
+            return true;
+        }
+        Log::warning("AnalyzeNewsJob $this->id: status changed to " . ($status->name ?? 'none') . ' during analysis, stopped');
+
+        return false;
     }
 
     private function anthropicHttp(int $timeout = 30): \Illuminate\Http\Client\PendingRequest
@@ -551,7 +656,7 @@ class AnalyzeNewsJob implements ShouldQueue
                     ['text' => '❌Delete', 'callback_data' => 'delete'],
                 ]),
             ]);
-        } catch (TelegramException $e) {
+        } catch (Throwable $e) {
             Log::error("$model->id: Failed to send resume notification: {$e->getMessage()}");
         }
     }

@@ -6,7 +6,6 @@ use App\Filament\Pages\NewsReview;
 use App\Helpers\FileHelper;
 use App\Http\Controllers\Controller;
 use App\Models\News;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -39,7 +38,7 @@ class NewsReviewImageController extends Controller
         $body = is_file($path) ? (string) @file_get_contents($path) : '';
         if ($body === '') {
             try {
-                $response = Http::timeout(10)->withOptions(['allow_redirects' => false])->get($media);
+                $response = FileHelper::request(10, FileHelper::MAX_IMAGE_BYTES)->withOptions(['allow_redirects' => false])->get($media);
                 $body = $response->successful() ? $response->body() : '';
             } catch (\Throwable) {
                 $body = '';
