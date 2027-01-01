@@ -48,7 +48,7 @@ class BlueskyImageUploadTest extends TestCase
         $method = new ReflectionMethod(Bluesky::class, 'uploadImage');
         $method->setAccessible(true);
 
-        return $method->invoke($bluesky, $this->image);
+        return $method->invoke($bluesky, $this->image, true);
     }
 
     public function test_retries_a_refused_upload_and_returns_the_blob(): void
@@ -144,5 +144,20 @@ class BlueskyImageUploadTest extends TestCase
         });
         $this->assertSame(1, $vps);
         $this->assertSame(5, $scraper);
+    }
+
+    public function test_a_path_is_read_only_when_it_is_our_own_file(): void
+    {
+        Http::fake(['*' => Http::response(['blob' => ['ref' => 'abc']])]);
+        $method = new ReflectionMethod(Bluesky::class, 'uploadImage');
+
+        // An address that turns out to be a path, as a page's og:image can be.
+        try {
+            $method->invoke($this->bluesky(), $this->image);
+            $this->fail('Expected an exception');
+        } catch (Exception $e) {
+            $this->assertSame('Unsupported image type!', $e->getMessage());
+        }
+        Http::assertNothingSent();
     }
 }

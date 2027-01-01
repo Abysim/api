@@ -6,9 +6,11 @@ use App\Http\Controllers\FlickrPhotoController;
 use App\Http\Controllers\NewsController;
 use App\Jobs\NewsJob;
 use App\Mcp\McpNotifier;
+use App\Mcp\Secrets;
 use App\Mcp\Servers\BigCatsServer;
 use App\Mcp\Tools\AdminStatsTool;
 use App\Mcp\Tools\ArtisanTool;
+use App\Mcp\Tools\DeployTool;
 use App\Mcp\Tools\LogsTool;
 use App\Mcp\Tools\QueueJobsTool;
 use App\Mcp\Tools\BotCommandTool;
@@ -312,8 +314,8 @@ class McpAdminToolsTest extends TestCase
         $this->app->useStoragePath($dir);
         @mkdir("$dir/app/mcp-artisan", 0777, true);
         $run = '20261212-100000-abcdef';
-        // Stands in for a running `php artisan news`: "artisan" is in its command line.
-        $proc = proc_open([PHP_BINARY, '-r', 'sleep(30);', 'artisan'], [], $pipes);
+        // Stands in for a running `php artisan news`: both are in its command line.
+        $proc = proc_open([PHP_BINARY, '-r', 'sleep(30);', base_path('artisan'), 'news'], [], $pipes);
         file_put_contents("$dir/app/mcp-artisan/$run.log", "Loading\n");
         file_put_contents("$dir/app/mcp-artisan/$run.pid", (string) proc_get_status($proc)['pid']);
         file_put_contents("$dir/app/mcp-artisan/$run.cmd", 'news');
@@ -332,6 +334,101 @@ class McpAdminToolsTest extends TestCase
         rmdir("$dir/app/mcp-artisan");
         rmdir("$dir/app");
         rmdir($dir);
+    }
+
+    public function test_a_reused_pid_is_neither_reported_as_the_run_nor_stopped(): void
+    {
+        $dir = sys_get_temp_dir() . '/mcp-artisan-' . bin2hex(random_bytes(4));
+        $this->app->useStoragePath($dir);
+        @mkdir("$dir/app/mcp-artisan", 0777, true);
+        @mkdir("$dir/app/deploy/runs", 0777, true);
+        $run = '20261212-100000-abcdef';
+        // The run has ended and its pid went to a queue worker.
+        $proc = proc_open([PHP_BINARY, '-r', 'sleep(30);', base_path('artisan'), 'queue:work'], [], $pipes);
+        $pid = (string) proc_get_status($proc)['pid'];
+        file_put_contents("$dir/app/mcp-artisan/$run.log", "Done\n");
+        file_put_contents("$dir/app/mcp-artisan/$run.pid", $pid);
+        file_put_contents("$dir/app/mcp-artisan/$run.cmd", 'news');
+        file_put_contents("$dir/app/deploy/runs/$run.log", "Deployed.\n");
+        file_put_contents("$dir/app/deploy/runs/$run.pid", $pid);
+        $this->notes->shouldNotReceive('applied');
+
+        BigCatsServer::tool(ArtisanTool::class, ['output' => $run])->assertSee('"running":false');
+        BigCatsServer::tool(ArtisanTool::class, ['stop' => $run])->assertSee("run $run is not running");
+        BigCatsServer::tool(DeployTool::class, ['output' => $run])->assertSee('"running":false');
+        $this->assertTrue(proc_get_status($proc)['running']);
+
+        proc_terminate($proc);
+        proc_close($proc);
+        \Illuminate\Support\Facades\File::deleteDirectory($dir);
+    }
+
+    public function test_a_log_search_sees_the_line_as_it_is_shown(): void
+    {
+        config(['services.flickr.key' => 'flickr-key-0123456789abcdef']);
+        Secrets::forget();
+        $dir = sys_get_temp_dir() . '/mcp-logs-' . bin2hex(random_bytes(4));
+        $this->app->useStoragePath($dir);
+        @mkdir("$dir/logs", 0777, true);
+        $file = 'laravel-2026-12-12.log';
+        // The key stands across the 2000 characters that are shown of a line.
+        $lines = ['first ' . str_repeat('x', 1985) . ' flickr-key-0123456789abcdef end'];
+        // More than two of the blocks it is read in, with a line longer than a block.
+        for ($i = 0; $i < 2000; $i++) {
+            $lines[] = "line $i " . str_repeat('лев ', 150);
+        }
+        $lines[] = 'long ' . str_repeat('y', 1500000);
+        $lines[] = 'last';
+        file_put_contents("$dir/logs/$file", implode("\n", $lines) . "\n");
+        $read = function (array $args) use ($file) {
+            $text = (new \ReflectionMethod(LogsTool::class, 'lastLines'))
+                ->invoke(new LogsTool(), storage_path("logs/$file"), $args['lines'] ?? 200, $args['grep'] ?? null);
+
+            return $text;
+        };
+
+        $this->assertSame([], $read(['grep' => 'flickr-key-0']));
+        $this->assertSame([], $read(['grep' => '0123456789abcdef end']));
+        $found = $read(['grep' => 'first']);
+        $this->assertCount(1, $found);
+        $this->assertStringNotContainsString('flickr', $found[0]);
+        $this->assertSame($found, $read(['grep' => '<secret>']));
+        $this->assertSame($found, $read(['grep' => ' <sec']));
+
+        $all = $read(['lines' => 5000]);
+        $this->assertCount(2003, $all);
+        $this->assertStringStartsWith('first', $all[0]);
+        $this->assertStringStartsWith('line 0 ', $all[1]);
+        $this->assertStringStartsWith('long yyy', $all[2001]);
+        $this->assertSame('last', $all[2002]);
+        $this->assertSame(['last'], $read(['lines' => 1]));
+        $this->assertStringStartsWith('line 1999 ', $read(['lines' => 1, 'grep' => 'line'])[0]);
+        $this->assertCount(11, $read(['grep' => 'line 199']));
+
+        \Illuminate\Support\Facades\File::deleteDirectory($dir);
+        Secrets::forget();
+    }
+
+    public function test_only_outside_images_and_published_items(): void
+    {
+        DB::table('news')->insert([
+            ['id' => 5, 'status' => 3, 'media' => 'https://x.example/a.jpg', 'published_url' => null],
+            ['id' => 6, 'status' => 3, 'media' => null, 'published_url' => 'https://bigcats.org.ua/news/1'],
+        ]);
+
+        foreach (['http://127.0.0.1/a.jpg', 'http://localhost:8080/a.jpg', 'http://169.254.169.254/latest', '/etc/passwd', 'storage/app/a.jpg'] as $value) {
+            BigCatsServer::tool(NewsActionTool::class, ['id' => 5, 'action' => 'image', 'value' => $value])
+                ->assertHasErrors(['image must be an http(s) address on a public host']);
+            BigCatsServer::tool(NewsEditTool::class, ['id' => 5, 'media' => $value])
+                ->assertHasErrors(['media must be an http(s) address on a public host']);
+        }
+        $this->assertSame('https://x.example/a.jpg', DB::table('news')->where('id', 5)->value('media'));
+
+        $available = new \ReflectionMethod(NewsActionTool::class, 'available');
+        $this->assertNotContains('republish', $available->invoke(new NewsActionTool(), \App\Models\News::find(5)));
+        $this->assertContains('republish', $available->invoke(new NewsActionTool(), \App\Models\News::find(6)));
+        DB::table('news')->where('id', 5)->update(['status' => 6]);
+        $this->assertContains('republish', $available->invoke(new NewsActionTool(), \App\Models\News::find(5)));
     }
 
     public function test_secrets_are_replaced_and_never_written_back(): void

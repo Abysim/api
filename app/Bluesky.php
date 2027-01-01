@@ -282,7 +282,7 @@ class Bluesky extends Social
             }
 
             try {
-                $response = $this->uploadImage($image);
+                $response = $this->uploadImage($image, isset($item['path']));
                 $images[] = [
                     'alt' => $item['text'] ?? '',
                     'image' => $response->blob,
@@ -378,14 +378,15 @@ class Bluesky extends Social
 
     /**
      * @param string $image
+     * @param bool $isLocal A file of ours, by its path; otherwise an address to fetch.
      *
      * @return object|null
      * @throws Exception
      */
-    private function uploadImage(string $image): ?object
+    private function uploadImage(string $image, bool $isLocal = false): ?object
     {
-        $body = '';
-        for ($i = 0; $i <= 4; $i++) {
+        $body = $isLocal ? File::get($image) : '';
+        for ($i = 0; !$isLocal && $i <= 4; $i++) {
             try {
                 // The VPS scraper only on the first try, so retries don't add its 15 s timeout each time.
                 $body = FileHelper::getUrl($image, true, $i === 0);
@@ -400,7 +401,7 @@ class Bluesky extends Social
             }
         }
 
-        if (File::isFile($image)) {
+        if ($isLocal) {
             $type = File::mimeType($image);
         } else {
             $type = FileHelper::getMimeType($body);
@@ -581,7 +582,7 @@ class Bluesky extends Social
                                     } catch (Exception $e) {
                                         if (isset($media[0]['thumb'])) {
                                             try {
-                                                $response = $this->uploadImage($media[0]['thumb']);
+                                                $response = $this->uploadImage($media[0]['thumb'], true);
                                                 $card['thumb'] = $response->blob;
                                             } catch (Exception $e) {
                                                 Log::error($media[0]['thumb'] . ': ' . $e->getMessage());

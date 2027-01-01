@@ -435,9 +435,61 @@ class FlickrPhotoController extends Controller
             $errorMessage = 'Photo file missing!';
             $model->status = FlickrPhotoStatus::PENDING_REVIEW;
             $model->save();
+        } elseif ($model->source_url && basename($model->source_url) !== $model->filename && $this->isPictureReplaced($model)) {
+            $errorMessage = 'The author replaced the picture on Flickr, check the new one!';
         }
 
         return $errorMessage;
+    }
+
+    /**
+     * Flickr no longer lists the stored file: a new name often holds the same picture, but it is also what a picture
+     * replaced by its author looks like. The site and IFTTT show Flickr's current picture, so it is compared with the
+     * reviewed one, and a different one goes to a new review message in place of the old file and message.
+     */
+    private function isPictureReplaced(FlickrPhoto $model): bool
+    {
+        $oldFile = $model->filename;
+        $oldHash = $model->perceptual_hash ?? $this->perceptualHash($model);
+        if (
+            !$this->downloadPhoto($model, $this->fileSources($this->loadPhotoSizes($model)))
+            && !$this->downloadPhoto($model, array_filter([$model->thumbnail_url]))
+        ) {
+            return false;
+        }
+
+        $newFile = $model->filename;
+        if ($newFile === $oldFile) {
+            return false;
+        }
+        $newHash = $this->perceptualHash($model);
+        $distance = $oldHash === null || $newHash === null ? null : $this->hammingDistance($oldHash, $newHash);
+        Log::info($model->id . ": Flickr lists $newFile instead of $oldFile, hash distance: " . ($distance ?? 'unknown'));
+        if ($distance === null || $distance <= (int) config('services.flickr.hash_threshold', 10)) {
+            Storage::delete('public/flickr/' . $newFile);
+            $model->filename = $oldFile;
+
+            return false;
+        }
+
+        Storage::delete('public/flickr/' . $oldFile);
+        $oldMessage = ['chat_id' => explode(',', config('telegram.admins'))[0], 'message_id' => $model->message_id];
+        $model->perceptual_hash = $newHash;
+        $model->status = FlickrPhotoStatus::PENDING_REVIEW;
+        // Without a message the photo goes to review again later in this run, or in the next one, if Telegram fails now.
+        $model->message_id = null;
+        $model->save();
+        try {
+            // Telegram doesn't delete old messages: then the buttons at least have to go from the old picture.
+            if ($oldMessage['message_id'] && !Request::deleteMessage($oldMessage)->isOk()) {
+                Request::editMessageReplyMarkup($oldMessage + ['reply_markup' => new InlineKeyboard([])]);
+            }
+            $this->sendPhotoToReview($model);
+        } catch (Throwable $e) {
+            Log::error($model->id . ': Replaced photo not sent to review yet: ' . $this->errorText($e));
+        }
+
+        return true;
     }
 
     /**
@@ -680,16 +732,13 @@ class FlickrPhotoController extends Controller
             return null;
         }
 
-        try {
-            $this->imageHasher ??= new ImageHash(new PerceptualHash());
-            $hash = $this->imageHasher->hash($filePath);
-            $model->perceptual_hash = $hash->getIntegers()[0];
-            $model->save();
-            Log::info($model->id . ': Computed perceptual hash: ' . $model->perceptual_hash);
-        } catch (Exception $e) {
-            Log::error($model->id . ': Hash computation failed: ' . $e->getMessage());
+        $hash = $this->perceptualHash($model);
+        if ($hash === null) {
             return null;
         }
+        $model->perceptual_hash = $hash;
+        $model->save();
+        Log::info($model->id . ': Computed perceptual hash: ' . $model->perceptual_hash);
 
         $threshold = (int) config('services.flickr.hash_threshold', 10);
         $duplicates = FlickrPhoto::whereNotNull('perceptual_hash')
@@ -717,6 +766,20 @@ class FlickrPhotoController extends Controller
         $bestDuplicate = $duplicates->sortByDesc(fn ($d) => $this->getFileSize($d))->first();
 
         return $this->handleDuplicate($model, $bestDuplicate);
+    }
+
+    /** The perceptual hash of the photo's stored file, null when it can't be computed. */
+    private function perceptualHash(FlickrPhoto $model): ?int
+    {
+        try {
+            $this->imageHasher ??= new ImageHash(new PerceptualHash());
+
+            return $this->imageHasher->hash($model->getFilePath())->getIntegers()[0];
+        } catch (Throwable $e) {
+            Log::error($model->id . ': Hash computation failed: ' . $e->getMessage());
+
+            return null;
+        }
     }
 
     private function handleDuplicate(FlickrPhoto $newPhoto, FlickrPhoto $existingPhoto): ?array

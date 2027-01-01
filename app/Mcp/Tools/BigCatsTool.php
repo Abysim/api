@@ -56,6 +56,21 @@ abstract class BigCatsTool extends Tool
     }
 
     /**
+     * The process id in $pidFile while that process runs and has every one of $args in its command line: a pid is given
+     * to another process once its own has ended, and that one must be neither reported as the run nor stopped.
+     */
+    protected function livePid(string $pidFile, string ...$args): ?int
+    {
+        $pid = (int) @file_get_contents($pidFile);
+        if ($pid <= 0 || !posix_kill($pid, 0)) {
+            return null;
+        }
+        $running = explode("\0", (string) @file_get_contents("/proc/$pid/cmdline"));
+
+        return array_diff($args, $running) === [] ? $pid : null;
+    }
+
+    /**
      * The tools/list entry. laravel/mcp lists a tool without arguments with "properties":{}, but the gateway on
      * bot.abysim.com decodes the list into PHP arrays and writes {} back as [], and claude.ai leaves a tool whose
      * properties are a JSON array out of the connector (admin_stats went missing). So empty properties and

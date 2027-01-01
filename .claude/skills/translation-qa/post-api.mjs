@@ -84,6 +84,9 @@ if (outcome === 'capped' && !argv.includes('--force')) {
   process.exit(1);
 }
 
+// Not e.message: it holds curl's whole command line, the token included.
+const curlError = (e) => 'curl failed: ' + (String(e.stderr || '').trim() || e.code || `exit ${e.status}`);
+
 let out;
 try {
   // payload streams via STDIN (--data-binary @-): no ARG_MAX, no shell quoting of «»/—/apostrophes.
@@ -94,7 +97,7 @@ try {
     '--data-binary', '@-', url,
   ], { input: payload, encoding: 'utf8' });
 } catch (e) {
-  console.error(JSON.stringify({ ok: false, written: false, error: 'curl failed: ' + (e.shortMessage || e.message) })); process.exit(1);
+  console.error(JSON.stringify({ ok: false, written: false, error: curlError(e) })); process.exit(1);
 }
 
 const nl = out.lastIndexOf('\n');

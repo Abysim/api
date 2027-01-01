@@ -3,6 +3,7 @@
 namespace App\Mcp\Tools;
 
 use App\Enums\NewsStatus;
+use App\Helpers\FileHelper;
 use App\Models\News;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\Support\Facades\Validator;
@@ -53,6 +54,9 @@ class NewsEditTool extends BigCatsTool
             }
         }
         $v = Validator::validate($input, $rules);
+        if (isset($v['media']) && !FileHelper::isPublicUrl($v['media'])) {
+            return Response::error('media must be an http(s) address on a public host');
+        }
         if (!$create) {
             $news = News::find($v['id']);
             if ($news === null) {

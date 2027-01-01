@@ -47,7 +47,7 @@ class ArtisanTool extends BigCatsTool
             if (!File::exists($log)) {
                 return Response::error("no run $run");
             }
-            $pid = $this->livePid($dir, $run);
+            $pid = $this->liveRun($dir, $run);
             if (isset($v['stop'])) {
                 if ($pid === null) {
                     return Response::text("run $run is not running");
@@ -60,7 +60,7 @@ class ArtisanTool extends BigCatsTool
 
             return $this->json([
                 'running' => $pid !== null,
-                'untrusted_output' => Secrets::scrub(mb_substr((string) file_get_contents($log), -20000)),
+                'untrusted_output' => Secrets::tail($log),
             ]);
         }
         $args = preg_split('/\s+/', $v['args'] ?? '', -1, PREG_SPLIT_NO_EMPTY);
@@ -70,7 +70,7 @@ class ArtisanTool extends BigCatsTool
 
         foreach (File::exists($dir) ? File::glob("$dir/*.cmd") : [] as $cmdFile) {
             $other = basename($cmdFile, '.cmd');
-            if (trim((string) file_get_contents($cmdFile)) === $v['command'] && $this->livePid($dir, $other) !== null) {
+            if (trim((string) file_get_contents($cmdFile)) === $v['command'] && $this->liveRun($dir, $other) !== null) {
                 return Response::error("{$v['command']} is still running as run $other: read its output, or stop it first");
             }
         }
@@ -105,16 +105,12 @@ class ArtisanTool extends BigCatsTool
         return null;
     }
 
-    /** The run's process id while it is alive and still that run's artisan (a pid can be reused after it ends). */
-    private function livePid(string $dir, string $run): ?int
+    /** The run's process id while it is still that run's artisan command. */
+    private function liveRun(string $dir, string $run): ?int
     {
-        $pid = (int) @file_get_contents("$dir/$run.pid");
-        if ($pid <= 0 || !posix_kill($pid, 0)) {
-            return null;
-        }
-        $cmdline = @file_get_contents("/proc/$pid/cmdline");
+        $command = trim((string) @file_get_contents("$dir/$run.cmd"));
 
-        return $cmdline === false || str_contains($cmdline, 'artisan') ? $pid : null;
+        return $command === '' ? null : $this->livePid("$dir/$run.pid", base_path('artisan'), $command);
     }
 
     public function schema(JsonSchema $schema): array
