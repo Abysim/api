@@ -48,7 +48,8 @@ let wf = readFileSync(resolve(SKILL_DIR, 'workflow.mjs'), 'utf8');
 // Replace the args-parsing line with a baked literal (JSON.stringify = valid JS string escaping).
 const ARGS_LINE = /const A = typeof args === 'string' \? JSON\.parse\(args\) : \(args \|\| \{\}\);/;
 if (!ARGS_LINE.test(wf)) { console.error('could not find the args-parse line in workflow.mjs to bake into'); process.exit(3); }
-wf = wf.replace(ARGS_LINE, 'const A = ' + JSON.stringify(A) + '; // baked by bake-workflow.mjs — no AI text reproduction');
+// A function, so that `$&` or `$1` in the article's text stays as it is.
+wf = wf.replace(ARGS_LINE, () => 'const A = ' + JSON.stringify(A) + '; // baked by bake-workflow.mjs — no AI text reproduction');
 
 writeFileSync(outPath, wf, 'utf8');
 console.log(JSON.stringify({ out: outPath, isScience: A.isScience, translate: A.translate, titleChars: A.title.length, contentChars: A.content.length, bakedBytes: Buffer.byteLength(wf, 'utf8') }));

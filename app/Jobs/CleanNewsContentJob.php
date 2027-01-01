@@ -2,6 +2,8 @@
 
 namespace App\Jobs;
 
+use App\Enums\NewsStatus;
+use App\Helpers\AddedText;
 use App\Http\Controllers\NewsController;
 use App\Models\News;
 use Illuminate\Bus\Queueable;
@@ -57,7 +59,10 @@ class CleanNewsContentJob implements ShouldQueue
         try {
             $cleaned = $this->cleanViaAI($model->publish_content);
 
-            if (!empty($cleaned) && mb_strlen($cleaned) > 100) {
+            // Ukrainian news is cleaned after its approval and goes out without another look: only cuts are taken.
+            if ($model->language === 'uk' && AddedText::has((string) $model->publish_content, $cleaned)) {
+                Log::warning("{$model->id}: AI cleanup added text that the approved one doesn't have, proceeding with original");
+            } elseif (!empty($cleaned) && mb_strlen($cleaned) > 100) {
                 $model->publish_content = $cleaned;
             } else {
                 Log::warning("{$model->id}: AI cleanup returned insufficient content, proceeding with original");
@@ -89,7 +94,16 @@ class CleanNewsContentJob implements ShouldQueue
 
             $contentChanged = !empty($cleaned) && mb_strlen($cleaned) > 100;
 
-            if ($contentChanged) {
+            if (
+                $contentChanged
+                && $model->language === 'uk'
+                && AddedText::has((string) $textToClean, $cleaned)
+                // Approved while the job was waiting: as in handleAuto(), only cuts are taken.
+                && News::find($this->id)?->status !== NewsStatus::PENDING_REVIEW
+            ) {
+                Log::warning("{$model->id}: AI cleanup added text that the approved one doesn't have, proceeding with original");
+                $contentChanged = false;
+            } elseif ($contentChanged) {
                 if ($needsRetranslation) {
                     $model->original_content = $cleaned;
                     $model->publish_title = $model->original_title;

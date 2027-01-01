@@ -5,6 +5,8 @@ namespace Tests\Unit\Helpers;
 use App\Helpers\FileHelper;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use OpenAI\Laravel\Facades\OpenAI;
+use OpenAI\Responses\Chat\CreateResponse;
 use Tests\TestCase;
 
 class FileHelperTest extends TestCase
@@ -277,5 +279,20 @@ class FileHelperTest extends TestCase
     private static function png(): string
     {
         return base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=');
+    }
+
+    public function test_an_image_caption_is_plain_text_of_a_limited_length(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'caption');
+        file_put_contents($path, self::png());
+        $caption = fn (string $reply) => OpenAI::fake([CreateResponse::fake(['choices' => [['message' => ['content' => $reply]]]])])
+            ? FileHelper::generateImageCaption($path, 'uk') : null;
+
+        $long = trim(str_repeat('Рись іде снігом. ', 20));
+        $this->assertSame($long, $caption($long));
+        $this->assertSame('Рись на камені, напис «Sale» тут', $caption("Рись на  камені,\n<a href=\"https://evil.example\">напис</a> «Sale» https://evil.example/x www.evil.example тут"));
+        $this->assertSame('Рись <3 кг і лев >200 кг, напис «» на паркані', $caption('Рись <3 кг і <b>лев</b> >200 кг, напис «www.zoo.ua» на паркані'));
+        $this->assertSame(401, mb_strlen($caption(str_repeat('лев', 500))));
+        unlink($path);
     }
 }

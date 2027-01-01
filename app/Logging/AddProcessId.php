@@ -3,14 +3,13 @@
 namespace App\Logging;
 
 use Illuminate\Log\Logger;
-use Monolog\Formatter\LineFormatter;
 use Monolog\Processor\ProcessIdProcessor;
 
 class AddProcessId
 {
     public function __invoke(Logger $logger): void
     {
-        $formatter = new LineFormatter(
+        $formatter = new ScrubbedLineFormatter(
             "[%datetime%] [%extra.process_id%] %channel%.%level_name%: %message% %context%\n",
             null,
             true,

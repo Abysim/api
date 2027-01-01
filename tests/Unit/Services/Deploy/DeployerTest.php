@@ -215,6 +215,108 @@ class DeployerTest extends TestCase
         $this->assertSame(['failed', 'config:cache', true], [$summary['result'], $summary['failed_step'], $summary['migrated']]);
     }
 
+    /** Makes the fake composer fail, or work again. */
+    private function composerFails(bool $fails): void
+    {
+        $code = $fails ? 1 : 0;
+        file_put_contents("$this->tmp/composer.phar", "<?php file_put_contents(getcwd() . '/composer.calls', implode(' ', array_slice(\$argv, 1)) . \"\\n\", FILE_APPEND);\nexit($code);\n");
+    }
+
+    public function test_the_next_deploy_finishes_one_that_failed_half_way(): void
+    {
+        $this->write('composer.lock', "{\"packages\":[]}\n");
+        $this->write('database/migrations/2026_12_13_000000_add_x.php', "<?php\n");
+        $this->commit('chore: deps');
+        $this->composerFails(true);
+
+        $summary = $this->deployer()->deploy(false, true);
+        $steps = ['composer install', 'migrate', 'config:cache'];
+        $this->assertSame(['failed', 'composer install', $steps], [$summary['result'], $summary['failed_step'], $summary['unfinished']]);
+        $this->assertSame($this->headOf($this->dev), $this->headOf($this->server));
+
+        // Status and a dry run say so and run nothing.
+        $plan = $this->deployer()->plan();
+        $this->assertSame([true, true, $steps], [$plan['up_to_date'], $plan['composer_install'], $plan['unfinished']]);
+        $lines = [];
+        $this->assertSame('dry_run', $this->deployer()->deploy(true, false, function (string $line) use (&$lines) {
+            $lines[] = $line;
+        })['result']);
+        $this->assertContains('An earlier deploy did not finish, still to run: composer install, migrate, config:cache.', $lines);
+        $this->assertSame(1, substr_count(file_get_contents("$this->server/composer.calls"), 'install --no-dev'));
+
+        // No new commit, and migrate isn't asked for again.
+        $this->composerFails(false);
+        $summary = $this->deployer()->deploy();
+        $this->assertSame(['deployed', true, []], [$summary['result'], $summary['migrated'], $summary['unfinished']]);
+        $this->assertSame(2, substr_count(file_get_contents("$this->server/composer.calls"), 'install --no-dev'));
+        $this->assertSame("migrate --force\nconfig:cache\n", file_get_contents("$this->server/artisan.calls"));
+        $this->assertFileDoesNotExist("$this->tmp/state/pending.json");
+
+        $this->assertSame('up_to_date', $this->deployer()->deploy()['result']);
+        $this->assertSame("migrate --force\nconfig:cache\n", file_get_contents("$this->server/artisan.calls"));
+    }
+
+    public function test_steps_left_undone_come_with_the_next_commit(): void
+    {
+        $this->write('composer.lock', "{\"packages\":[]}\n");
+        $this->commit('chore: deps');
+        $this->composerFails(true);
+        $this->deployer()->deploy();
+
+        // The update itself fails: what the first deploy left undone is still known.
+        $this->write('app.php', "v2\n");
+        $this->commit('feat: v2');
+        file_put_contents("$this->server/.git/index.lock", '');
+        $this->assertSame(['failed', 'git'], array_values(array_intersect_key($this->deployer()->deploy(), ['result' => 1, 'failed_step' => 1])));
+        unlink("$this->server/.git/index.lock");
+        $this->assertSame(['composer install', 'config:cache'], $this->deployer()->plan()['unfinished']);
+
+        $this->composerFails(false);
+        $summary = $this->deployer()->deploy();
+        $this->assertSame(['deployed', true], [$summary['result'], $summary['composer_install']]);
+        $this->assertSame("v2\n", file_get_contents("$this->server/app.php"));
+        $this->assertSame([], $this->deployer()->plan()['unfinished']);
+    }
+
+    public function test_a_later_migration_is_not_run_without_being_asked_for(): void
+    {
+        $this->write('composer.lock', "{\"packages\":[]}\n");
+        $this->write('database/migrations/2026_12_13_000000_add_x.php', "<?php\n");
+        $this->commit('chore: deps');
+        $this->composerFails(true);
+        $this->deployer()->deploy(false, true);
+        $this->write('database/migrations/2026_12_14_000000_drop_y.php', "<?php\n");
+        $this->commit('feat: drop y');
+        $this->composerFails(false);
+        $head = $this->headOf($this->server);
+
+        $summary = $this->deployer()->deploy();
+
+        $this->assertSame(['refused', 'later migrations need migrate: 2026_12_14_000000_drop_y'], [$summary['result'], $summary['reason']]);
+        $this->assertSame($head, $this->headOf($this->server));
+        $this->assertFileDoesNotExist("$this->server/artisan.calls");
+        $this->assertSame(['composer install', 'migrate', 'config:cache'], $this->deployer()->plan()['unfinished']);
+
+        $summary = $this->deployer()->deploy(false, true);
+        $this->assertSame(['deployed', true, []], [$summary['result'], $summary['migrated'], $summary['unfinished']]);
+        $this->assertSame("migrate --force\nconfig:cache\n", file_get_contents("$this->server/artisan.calls"));
+    }
+
+    public function test_finished_steps_are_not_run_again(): void
+    {
+        $artisan = file_get_contents("$this->dev/artisan");
+        $this->write('artisan', $artisan . "exit((\$argv[1] ?? '') === 'config:cache' ? 1 : 0);\n");
+        $this->write('composer.lock', "{\"packages\":[]}\n");
+        $this->commit('chore: config:cache fails');
+        $this->assertSame(['config:cache'], $this->deployer()->deploy(false, true)['unfinished']);
+
+        $this->write('artisan', $artisan);
+        $this->commit('fix: config:cache');
+        $this->assertSame('deployed', $this->deployer()->deploy()['result']);
+        $this->assertSame(1, substr_count(file_get_contents("$this->server/composer.calls"), 'install --no-dev'));
+        $this->assertSame("migrate --force\nconfig:cache\nconfig:cache\n", file_get_contents("$this->server/artisan.calls"));
+    }
+
     public function test_git_runs_without_its_background_maintenance(): void
     {
         // A wrapper that notes what git reads from the environment the Deployer gives it.

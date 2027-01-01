@@ -2,13 +2,13 @@
 
 namespace App\Services\News;
 
+use App\Helpers\FileHelper;
 use App\Models\DailyStat;
+use App\Services\News\Html\LimitedReadability;
 use App\Services\NewsServiceInterface;
 use fivefilters\Readability\Configuration;
 use fivefilters\Readability\ParseException;
-use fivefilters\Readability\Readability;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
@@ -473,7 +473,7 @@ class FreeNewsService implements NewsServiceInterface
 
             // Step 1: Raw HTTP + Readability
             try {
-                $res = Http::timeout(8)
+                $res = FileHelper::request(8, FileHelper::MAX_PAGE_BYTES)
                     ->withHeaders(['User-Agent' => 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'])
                     ->get($url);
                 if ($res->status() >= 400) {
@@ -500,7 +500,7 @@ class FreeNewsService implements NewsServiceInterface
             if ($content === null) {
                 try {
                     $jinaUrl = config('scraper.jina_url', 'https://r.jina.ai/') . $url;
-                    $res = Http::timeout(35)
+                    $res = FileHelper::request(35, FileHelper::MAX_PAGE_BYTES)
                         ->withHeaders([
                             'X-Target-Selector' => 'article,.entry-content,.post-content,main,[role="main"]',
                             'X-Remove-Selector' => 'nav,footer,.sidebar,#ads,.cookie-banner,.related-articles',
@@ -532,7 +532,7 @@ class FreeNewsService implements NewsServiceInterface
                 $diffbotToken = config('scraper.diffbot_token');
                 if (!empty($diffbotToken)) {
                     try {
-                        $res = Http::timeout(15)->get(config('scraper.diffbot_url'), [
+                        $res = FileHelper::request(15, FileHelper::MAX_PAGE_BYTES)->get(config('scraper.diffbot_url'), [
                             'token' => $diffbotToken,
                             'url' => $url,
                         ]);
@@ -565,7 +565,7 @@ class FreeNewsService implements NewsServiceInterface
                 $vpsKey = config('scraper.vps_key');
                 if (!empty($vpsKey)) {
                     try {
-                        $res = Http::timeout(55)->get(config('scraper.vps_url'), [
+                        $res = FileHelper::request(55, FileHelper::MAX_PAGE_BYTES)->get(config('scraper.vps_url'), [
                             'api_key' => $vpsKey,
                             'url' => $url,
                         ]);
@@ -600,7 +600,7 @@ class FreeNewsService implements NewsServiceInterface
                 $scraperKey = config('scraper.key');
                 if (!empty($scraperKey)) {
                     try {
-                        $res = Http::timeout(30)->get(config('scraper.url'), [
+                        $res = FileHelper::request(30, FileHelper::MAX_PAGE_BYTES)->get(config('scraper.url'), [
                             'api_key' => $scraperKey,
                             'url' => $url,
                             'country_code' => 'eu',
@@ -709,7 +709,7 @@ class FreeNewsService implements NewsServiceInterface
         try {
             $config = new Configuration();
             $config->setSubstituteEntities(true);
-            $readability = new Readability($config);
+            $readability = new LimitedReadability($config);
             $readability->parse($html);
 
             $content = $readability->getContent();

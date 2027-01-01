@@ -4,16 +4,97 @@ namespace App\Helpers;
 
 use App\Mcp\Secrets;
 use App\Models\AiUsage;
+use GuzzleHttp\Psr7\DroppingStream;
+use GuzzleHttp\Psr7\Uri;
+use GuzzleHttp\Psr7\Utils;
+use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use Exception;
 use Longman\TelegramBot\Request;
 use OpenAI\Laravel\Facades\OpenAI;
 
 class FileHelper
 {
+    /** The most read of a reply, unpacked: a page's text, and an image (the server has 128 MB for the whole process). */
+    public const MAX_PAGE_BYTES = 10 * 1024 * 1024;
+    public const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+
+    private const USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
     /**
+     * A request for something from outside: it breaks off (cURL error 23) once the reply, unpacked, is longer than
+     * $maxBytes, and isn't redirected to an address isPublicUrl() refuses.
+     */
+    public static function request(int $timeout, int $maxBytes): PendingRequest
+    {
+        $handler = \GuzzleHttp\Utils::chooseHandler();
+
+        return Http::timeout($timeout)
+            ->withOptions([
+                // isPublicUrl() looks at the IPv4 addresses, so no others are used.
+                'force_ip_resolve' => 'v4',
+                'allow_redirects' => ['on_redirect' => function ($request, $response, $uri) {
+                    if (!self::isPublicUrl((string) $uri)) {
+                        throw new PrivateAddressException('Redirected to an address that is not fetched');
+                    }
+                }],
+            ])
+            ->setHandler(function ($request, array $options) use ($handler, $maxBytes) {
+                $options['sink'] = new DroppingStream(Utils::streamFor(fopen('php://temp', 'w+')), $maxBytes);
+
+                return $handler($request, $options);
+            });
+    }
+
+    /**
+     * Whether the server may fetch this address: http(s) on a host outside, not this machine, a private network or a
+     * file here. A host that doesn't resolve passes: the request then fails by itself.
+     */
+    public static function isPublicUrl(?string $url): bool
+    {
+        try {
+            $uri = new Uri(trim((string) $url));
+        } catch (\InvalidArgumentException) {
+            return false;
+        }
+        $host = $uri->getHost();
+        if (!in_array($uri->getScheme(), ['http', 'https'], true) || $host === '') {
+            return false;
+        }
+        // cURL reads a host written in other letters, so it is checked the way cURL reads it.
+        if (preg_match('/[^\x21-\x7e]/', $host)) {
+            $host = (string) idn_to_ascii($host, IDNA_NONTRANSITIONAL_TO_ASCII, INTL_IDNA_VARIANT_UTS46);
+        }
+        $host = rtrim(strtolower($host), '.');
+        // Only a name with a dot or a plain IPv4 address: not an IPv6 one, %-codes, 0x7f.1 or 2130706433 (cURL reads
+        // both as 127.0.0.1), nor *.localhost, which cURL never looks up.
+        if (
+            !preg_match('/^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/D', $host)
+            || str_ends_with($host, '.localhost')
+            || (preg_match('/\.(\d+|0x[0-9a-f]*)$/D', $host) && !filter_var($host, FILTER_VALIDATE_IP))
+        ) {
+            return false;
+        }
+        // Our own address, wherever it points on the server itself.
+        $own = strtolower((string) parse_url((string) config('app.url'), PHP_URL_HOST));
+        if ($host === $own && !filter_var($own, FILTER_VALIDATE_IP)) {
+            return true;
+        }
+        foreach (gethostbynamel($host) ?: [] as $ip) {
+            if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_GLOBAL_RANGE)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Fetches an address (never a file of ours: isPublicUrl()).
+     *
      * @param string $url
      * @param bool $isBinary
      * @param bool $useVps For binary fetches, try the VPS scraper before ScraperAPI. A caller that retries can
@@ -25,25 +106,21 @@ class FileHelper
      */
     public static function getUrl(string $url, bool $isBinary = false, bool $useVps = true): string
     {
-        $scheme = parse_url($url, PHP_URL_SCHEME);
-        if (!in_array($scheme, ['http', 'https', null], true)) {
-            throw new \InvalidArgumentException('Only http/https URLs are supported');
+        if (!self::isPublicUrl($url)) {
+            throw new \InvalidArgumentException('Only http/https URLs are supported, on a public host');
         }
-
-        if ($scheme === null) {
-            if (File::isFile($url)) {
-                return File::get($url);
-            }
-            throw new \InvalidArgumentException('Only http/https URLs are supported');
-        }
+        $maxBytes = $isBinary ? self::MAX_IMAGE_BYTES : self::MAX_PAGE_BYTES;
 
         try {
-            $res = Http::timeout(4)
-                ->withHeaders(['User-Agent' => 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'])
+            $res = self::request(4, $maxBytes)
+                ->withHeaders(['User-Agent' => self::USER_AGENT])
                 ->get($url);
             if ($res->status() >= 400) {
                 throw new Exception($res->body());
             }
+        } catch (PrivateAddressException $e) {
+            // The scrapers would follow the redirect into their own network.
+            throw $e;
         } catch (Exception $e) {
             $error = Secrets::scrub($e->getMessage());
             Log::warning('Failed get URL without scraper: ' . $error);
@@ -72,7 +149,7 @@ class FileHelper
             }
 
             try {
-                $res = Http::timeout(30)->get(config('scraper.url'), $params);
+                $res = self::request(30, $maxBytes)->get(config('scraper.url'), $params);
             } catch (Exception $e) {
                 // A timeout's message holds the request URL with the ScraperAPI key.
                 throw new Exception(Secrets::scrub($e->getMessage()), 0);
@@ -119,7 +196,7 @@ class FileHelper
         }
 
         try {
-            $res = Http::timeout(15)->get($vpsUrl, [
+            $res = self::request(15, self::MAX_IMAGE_BYTES)->get($vpsUrl, [
                 'api_key' => $vpsKey,
                 'url' => $url,
                 'raw' => 'true',
@@ -191,9 +268,7 @@ class FileHelper
 
                 Log::info($imagePath . ': image description : ' . json_encode($response, JSON_UNESCAPED_UNICODE));
 
-                if (!empty($response->choices[0]->message->content)) {
-                    $result = $response->choices[0]->message->content;
-                }
+                $result = self::plainCaption((string) ($response->choices[0]->message->content ?? ''));
             } catch (Exception $e) {
                 Log::error($imagePath . ': image description fail: ' . $e->getMessage());
             }
@@ -204,6 +279,18 @@ class FileHelper
         }
 
         return $result;
+    }
+
+    /**
+     * A caption as plain text without links: the model also reads what is written in the picture. It is asked for 300
+     * characters, a little more passes whole.
+     */
+    private static function plainCaption(string $text): string
+    {
+        // Not strip_tags(): it drops everything after a bare "<" ("under <3 kg").
+        $text = preg_replace(['#</?[a-z!][^<>]*>#iu', '#(?:https?://|www\.)[^\s«»„“”"<>]+#iu'], '', $text) ?? '';
+
+        return Str::limit(trim(preg_replace('/\s+/u', ' ', $text) ?? ''), 400, '…');
     }
 
     /** Telegram's address of a bot file: it holds the bot's token, so it is never stored, shown or sent anywhere. */

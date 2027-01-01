@@ -17,9 +17,9 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Longman\TelegramBot\Entities\InlineKeyboard;
-use Longman\TelegramBot\Exception\TelegramException;
 use Longman\TelegramBot\Request;
 use OpenAI\Laravel\Facades\OpenAI;
+use Throwable;
 
 class ApplyNewsAnalysisJob implements ShouldQueue
 {
@@ -28,6 +28,11 @@ class ApplyNewsAnalysisJob implements ShouldQueue
     public const TIMEOUT = 1800;
 
     public const CACHE_KEY_PREFIX = 'apply_job_state_';
+
+    /** How many times in a row a killed job is taken up again: every new start pays anew. */
+    public const MAX_RESUMES = 5;
+
+    public const RESUMES_KEY_PREFIX = 'apply_job_resumes_';
 
     public int $tries = 0;
 
@@ -39,9 +44,6 @@ class ApplyNewsAnalysisJob implements ShouldQueue
     {
     }
 
-    /**
-     * @throws TelegramException
-     */
     public function handle(): void
     {
         $model = News::find($this->id);
@@ -61,20 +63,21 @@ class ApplyNewsAnalysisJob implements ShouldQueue
             if (empty($model->analysis) || Str::substr(trim($model->analysis, '*# '), 0, 2) == 'Ні') {
                 return; // Stale job — article moved past Apply phase
             }
+            $resumesKey = self::RESUMES_KEY_PREFIX . $this->id;
+            Cache::add($resumesKey, 0, now()->addWeek());
+            if (Cache::increment($resumesKey) > self::MAX_RESUMES) {
+                $this->stop($model, 'Applying the analysis stopped: the job was killed ' . (self::MAX_RESUMES + 1) . ' times in a row');
+                return;
+            }
             $model->touch();
             Log::warning("$model->id: Resuming orphaned apply job");
             if (!empty($model->message_id)) {
-                try {
-                    Request::sendMessage([
-                        'chat_id' => explode(',', config('telegram.admins'))[0],
-                        'reply_to_message_id' => $model->message_id,
-                        'text' => 'Resumed killed apply job',
-                        'reply_markup' => new InlineKeyboard([['text' => '❌Delete', 'callback_data' => 'delete']]),
-                    ]);
-                } catch (TelegramException) {}
+                $this->sendNote($model, 'Resumed killed apply job');
             }
         } elseif (
-            empty($model->analysis)
+            // Declined or approved while the job was waiting: nothing to apply any more
+            $model->status != NewsStatus::PENDING_REVIEW
+            || empty($model->analysis)
             || Str::substr(trim($model->analysis, '*# '), 0, 2) == 'Ні'
         ) {
             return;
@@ -131,10 +134,7 @@ class ApplyNewsAnalysisJob implements ShouldQueue
                 $model->status = NewsStatus::PENDING_REVIEW;
                 $model->analysis = null;
                 $model->save();
-                Cache::forget(self::CACHE_KEY_PREFIX . $this->id);
-                if ($model->is_auto) {
-                    AnalyzeNewsJob::dispatch($model->id);
-                }
+                $this->continueCycle($model);
                 return;
             }
 
@@ -328,39 +328,67 @@ class ApplyNewsAnalysisJob implements ShouldQueue
                         $model->save();
                     }
                 }
-            } catch (Exception $e) {
+            } catch (Throwable $e) {
                 Log::error("$model->id: News applying analysis $model->analysis_count $i fail: {$e->getMessage()}");
             }
 
             if (empty($model->analysis)) {
-                Cache::forget(self::CACHE_KEY_PREFIX . $this->id);
-                if ($model->is_auto) {
-                    $storedNiCount = is_array($model->content_hashes) ? ($model->content_hashes['flipflop_ni_count'] ?? 0) : 0;
-                    if ($storedNiCount >= 2) {
-                        $this->escalate($model, 'Flip-flop escalation to deep', 'Flip-flop escalation — deepest analysis needed');
-                    } elseif ($model->analysis_count < ($model->platform == 'article' ? 32 : 16)) {
-                        AnalyzeNewsJob::dispatch($model->id);
-                    } else {
-                        $this->escalate($model, 'Deep analysis limit reached without success', 'Deepest analysis limit reached without success');
-                    }
-                }
+                $this->continueCycle($model);
 
                 break;
             }
         }
 
         if (!empty($model->analysis)) {
-            Log::error("$model->id: All 4 apply iterations failed, resetting to PENDING_REVIEW");
-            $model->status = NewsStatus::PENDING_REVIEW;
-            $model->save();
+            $this->stop($model, 'Applying the analysis failed');
         }
 
         Cache::forget(self::CACHE_KEY_PREFIX . $this->id);
     }
 
     /**
-     * @throws TelegramException
+     * Puts the item back into review with its analysis kept, and leaves a note under the review message. An item that
+     * left processing meanwhile (declined, deleted) stays as it is.
      */
+    private function stop($model, string $text): void
+    {
+        Cache::forget(self::CACHE_KEY_PREFIX . $this->id);
+        Cache::forget(self::RESUMES_KEY_PREFIX . $this->id);
+        if (News::find($this->id)?->status != NewsStatus::BEING_PROCESSED) {
+            return;
+        }
+        Log::error("$model->id: $text, resetting to PENDING_REVIEW");
+        $model->status = NewsStatus::PENDING_REVIEW;
+        try {
+            $model->save();
+        } catch (Throwable $e) {
+            // The row is saved: what failed is the update of the review message.
+            Log::error("$model->id: Review message not updated: {$e->getMessage()}");
+        }
+        $this->sendNote($model, $text);
+    }
+
+    /**
+     * The next analysis of an automatic item, or the escalation once the cycle limit is reached. Every way out of a
+     * cycle goes through here, so that none goes round the limit.
+     */
+    private function continueCycle($model): void
+    {
+        Cache::forget(self::CACHE_KEY_PREFIX . $this->id);
+        Cache::forget(self::RESUMES_KEY_PREFIX . $this->id);
+        if (!$model->is_auto) {
+            return;
+        }
+        $storedNiCount = is_array($model->content_hashes) ? ($model->content_hashes['flipflop_ni_count'] ?? 0) : 0;
+        if ($storedNiCount >= 2) {
+            $this->escalate($model, 'Flip-flop escalation to deep', 'Flip-flop escalation — deepest analysis needed');
+        } elseif ($model->analysis_count < ($model->platform == 'article' ? 32 : 16)) {
+            AnalyzeNewsJob::dispatch($model->id);
+        } else {
+            $this->escalate($model, 'Deep analysis limit reached without success', 'Deepest analysis limit reached without success');
+        }
+    }
+
     private function escalate($model, string $deepText, string $deepestText): void
     {
         Cache::forget(self::CACHE_KEY_PREFIX . $this->id);
@@ -373,26 +401,30 @@ class ApplyNewsAnalysisJob implements ShouldQueue
             $model->analysis_count = 0;
             $model->save();
 
-            Request::sendMessage([
-                'chat_id' => explode(',', config('telegram.admins'))[0],
-                'reply_to_message_id' => $model->message_id,
-                'text' => $deepText,
-                'reply_markup' => new InlineKeyboard([['text' => '❌Delete', 'callback_data' => 'delete']]),
-            ]);
-
             AnalyzeNewsJob::dispatch($model->id);
+            $this->sendNote($model, $deepText);
         } else {
             // is_deepest aligns with AnalyzeNewsJob:419 — old cycle-limit path omitted this (bug)
             $model->is_deepest = true;
             $model->is_auto = false;
             $model->save();
 
+            $this->sendNote($model, $deepestText);
+        }
+    }
+
+    /** A note under the item's review message; when Telegram can't be reached, only the log has it. */
+    private function sendNote($model, string $text): void
+    {
+        try {
             Request::sendMessage([
                 'chat_id' => explode(',', config('telegram.admins'))[0],
                 'reply_to_message_id' => $model->message_id,
-                'text' => $deepestText,
+                'text' => $text,
                 'reply_markup' => new InlineKeyboard([['text' => '❌Delete', 'callback_data' => 'delete']]),
             ]);
+        } catch (Throwable $e) {
+            Log::error("$model->id: Failed to send the note «{$text}»: {$e->getMessage()}");
         }
     }
 
