@@ -10,6 +10,7 @@ use App\Helpers\FileHelper;
 use App\Mcp\Secrets;
 use App\Models\BlueskyConnection;
 use App\Models\Post;
+use App\Services\Social\BlueskyVideoUploader;
 use DOMDocument;
 use DOMXPath;
 use Illuminate\Support\Facades\File;
@@ -302,6 +303,80 @@ class Bluesky extends Social
     }
 
     /**
+     * Uploads the videos before any post is made. Those that Bluesky doesn't take become a link in the text.
+     *
+     * @param array $textData
+     * @param array $media
+     *
+     * @return array the new $textData and $media
+     * @throws Exception
+     */
+    private function uploadVideos(array $textData, array $media): array
+    {
+        $videos = array_filter($media, static fn ($item) => static::isVideo($item) && empty($item['blob']));
+        if (empty($videos)) {
+            return [$textData, $media];
+        }
+
+        $blobs = (new BlueskyVideoUploader($this, $this->connection->did))
+            ->upload(array_filter($videos, static fn ($item) => !empty($item['path'])));
+        foreach ($blobs as $key => $blob) {
+            $media[$key]['blob'] = $blob;
+        }
+
+        $refused = array_keys(array_diff_key($videos, $blobs));
+
+        return $refused ? $this->linkVideos($textData, $media, $refused) : [$textData, $media];
+    }
+
+    /**
+     * @inheritDoc
+     *
+     * A post holds up to 4 images or one video.
+     */
+    protected function chunkMedia(array $media): array
+    {
+        $chunks = [];
+        $images = [];
+        foreach ($media as $item) {
+            if (static::isVideo($item)) {
+                $chunks = [...$chunks, ...array_chunk($images, $this->getMaxMediaCount()), [$item]];
+                $images = [];
+            } else {
+                $images[] = $item;
+            }
+        }
+
+        return [...$chunks, ...array_chunk($images, $this->getMaxMediaCount())];
+    }
+
+    /**
+     * @param array $args
+     * @param array $media images or one video
+     *
+     * @return array
+     */
+    private function addMedia(array $args, array $media): array
+    {
+        $video = reset($media);
+        if (!$video || !static::isVideo($video)) {
+            return $this->addImages($args, $media);
+        }
+
+        $embed = [
+            '$type' => 'app.bsky.embed.video',
+            'video' => $video['blob'],
+            'alt' => $video['text'] ?? '',
+            'presentation' => empty($video['gif']) ? 'default' : 'gif',
+        ];
+        if (!empty($video['width']) && !empty($video['height'])) {
+            $embed['aspectRatio'] = ['width' => $video['width'], 'height' => $video['height']];
+        }
+
+        return $this->addEmbed($args, $embed);
+    }
+
+    /**
      * @param string $image
      * @param bool $isLocal A file of ours, by its path; otherwise an address to fetch.
      *
@@ -379,6 +454,7 @@ class Bluesky extends Social
         mixed $root = null,
         mixed $quote = null
     ): array|null|object {
+        [$textData, $media] = $this->uploadVideos($textData, $media);
         $text = $textData['text'];
 
         if (!Str::contains($text, '#фільм', true) && !empty($media)) {
@@ -394,19 +470,18 @@ class Bluesky extends Social
             $results = [];
 
             foreach ($posts as $post) {
-                if (!empty($result)) {
-                    $reply = $result;
-                }
-
                 $textData['text'] = $post['text'];
                 $result = $this->post($textData, $post['media'], $reply, $root, $quote);
                 sleep(1);
-                if (empty($root)) {
-                    $root = $result;
+                // A part that Bluesky refused is no post to answer: the next one goes on from the last that is.
+                if (!empty($result->uri)) {
+                    $reply = $result;
+                    $root = $root ?: $result;
                 }
                 if (!empty($quote)) {
                     $quote = null;
                 }
+                unset($textData['linked_post_ids']);
                 $results[] = $result;
             }
             return $results;
@@ -456,7 +531,7 @@ class Bluesky extends Social
             ];
         }
         $args = $this->addUrls($args, $urls);
-        $args = $this->addImages($args, $media);
+        $args = $this->addMedia($args, $media);
 
         if (
             (empty($args['record']['embed']) || $args['record']['embed']['$type'] == 'app.bsky.embed.record')
@@ -611,6 +686,13 @@ class Bluesky extends Social
             ];
         }
 
+        // A part of a thread can be a single image, and its upload can fail.
+        if ($args['record']['text'] === '' && empty($args['record']['embed'])) {
+            Log::error('Bluesky: nothing left to post');
+
+            return null;
+        }
+
         Log::info('text len: '. Str::length($args['record']['text']));
         $result = $this->request('POST', 'com.atproto.repo.createRecord', $args);
 
@@ -634,7 +716,7 @@ class Bluesky extends Social
                 'parent_post_id' => $reply ? json_encode($reply) : $postId,
                 'root_post_id' => $root ? json_encode($root) : $postId,
             ]);
-            static::createPostForward($post->id, $textData['post_id'] ?? 0, array_column($media, 'post_id'));
+            static::createPostForward($post->id, $textData['post_id'] ?? 0, static::getPostIds($textData, $media));
         }
 
         return $result;
@@ -657,7 +739,7 @@ class Bluesky extends Social
         ?string $body = null,
         ?string $contentType = null,
     ): ?object {
-        $url = $this->apiUri . $request;
+        $url = str_starts_with($request, 'https://') ? $request : $this->apiUri . $request;
 
         $request = Http::asJson();
         if ($this->connection->jwt) {

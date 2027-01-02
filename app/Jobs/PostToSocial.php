@@ -48,9 +48,12 @@ class PostToSocial implements ShouldQueue
     protected ?Post $quote = null;
 
     /**
+     * Videos take up to 200 s. Below the queue's retry_after (300). `queue:work --once` doesn't enforce it, so what this
+     * job calls has time limits of its own.
+     *
      * @var int
      */
-    public int $timeout = 180;
+    public int $timeout = 280;
 
     /**
      * Create a new job instance.

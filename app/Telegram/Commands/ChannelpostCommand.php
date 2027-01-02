@@ -4,6 +4,7 @@
 namespace App\Telegram\Commands;
 
 
+use App\Helpers\TelegramAlbum;
 use App\Jobs\ProcessTelegramChannelPost;
 use App\Models\Forward;
 use Illuminate\Support\Facades\Log;
@@ -44,6 +45,10 @@ class ChannelpostCommand extends SystemCommand
         if ($forwards->count()) {
             ProcessTelegramChannelPost::dispatch($channelPost, $forwards);
             Log::info($channelPost->getMessageId() . ": job dispatched");
+
+            // Now and not when its job starts: the album's head must not miss an item that waits for a free worker.
+            // After the dispatch, so the album never waits for an item that has no job.
+            TelegramAlbum::of($channelPost)?->add();
         }
 
         return Request::emptyResponse();

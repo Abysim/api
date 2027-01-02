@@ -6,6 +6,7 @@
 
 namespace App;
 
+use App\Helpers\TelegramVideo;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 
@@ -22,6 +23,15 @@ class Friendica extends Social
         mixed $root = null,
         mixed $quote = null
     ): ?object {
+        // Friendica shows a video from its address.
+        foreach ($media as $key => $item) {
+            if (static::isVideo($item)) {
+                $media[$key]['url'] = TelegramVideo::publish($item);
+            }
+        }
+        $refused = array_filter($media, static fn ($item) => static::isVideo($item) && empty($item['url']));
+        [$textData, $media] = $this->linkVideos($textData, $media, array_keys($refused));
+
         $data = [
             'key' => config('friendica.key'),
             'type' => empty($media) ? 'status' : 'photo',
@@ -44,7 +54,9 @@ class Friendica extends Social
                 $data['msg'] .= "\n\n";
             }
 
-            if (!empty($item['text'])) {
+            if (static::isVideo($item)) {
+                $data['msg'] .= '[video]' . $item['url'] . '[/video]';
+            } elseif (!empty($item['text'])) {
                 $data['msg'] .= '[img=' . $item['url'] . ']' . $item['text'] . '[/img]';
             } else {
                 $data['msg'] .= '[img]' . $item['url'] . '[/img]';

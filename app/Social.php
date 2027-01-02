@@ -51,6 +51,80 @@ abstract class Social
         return static::MAX_LINK_LENGTH;
     }
 
+    /**
+     * @param array $item
+     *
+     * @return bool
+     */
+    protected static function isVideo(array $item): bool
+    {
+        return ($item['type'] ?? null) === 'video';
+    }
+
+    /**
+     * Takes videos that can't be posted out of the media and puts a link to their Telegram post into the text. One link
+     * is enough: it opens the whole album.
+     *
+     * @param array $textData
+     * @param array $media
+     * @param array|null $keys keys of these videos in $media, all videos by default
+     *
+     * @return array the new $textData and $media
+     * @throws Exception when nothing is left to post
+     */
+    protected function linkVideos(array $textData, array $media, ?array $keys = null): array
+    {
+        $keys ??= array_keys(array_filter($media, static::isVideo(...)));
+        if (empty($keys)) {
+            return [$textData, $media];
+        }
+
+        $link = null;
+        foreach ($keys as $key) {
+            $link ??= $media[$key]['link'] ?? null;
+            $textData['linked_post_ids'][] = $media[$key]['post_id'] ?? null;
+            unset($media[$key]);
+        }
+
+        $text = $textData['text'] ?? '';
+        if ($link && !preg_match('~' . preg_quote($link, '~') . '(?!\d)~', $text)) {
+            $text = trim($text . "\n\n" . $link);
+        }
+        if ($text === '' && empty($media)) {
+            throw new Exception('The video can not be posted, and there is no text or public link to post instead');
+        }
+
+        Log::warning(count($keys) . ' video(s) not posted to ' . class_basename($this) . ', link instead: ' . ($link ?? 'none'));
+        $textData['text'] = $text;
+
+        return [$textData, $media];
+    }
+
+    /**
+     * Ids of the Telegram posts that a post stands for, those behind its video link included
+     *
+     * @param array $textData
+     * @param array $media
+     *
+     * @return array
+     */
+    protected static function getPostIds(array $textData, array $media): array
+    {
+        return [...array_column($media, 'post_id'), ...($textData['linked_post_ids'] ?? [])];
+    }
+
+    /**
+     * The media split into what goes into each post of a thread
+     *
+     * @param array $media
+     *
+     * @return array
+     */
+    protected function chunkMedia(array $media): array
+    {
+        return array_chunk($media, $this->getMaxMediaCount());
+    }
+
     protected static function getParsedUrls(string $text): array
     {
         // https://atproto.com/blog/create-post#mentions-and-links
@@ -76,7 +150,8 @@ abstract class Social
             }
         }
 
-        if (Str::length($text) > $this->getMaxTextLength() || count($media) > $this->getMaxMediaCount()) {
+        $chunks = $this->chunkMedia($media);
+        if (Str::length($text) > $this->getMaxTextLength() || count($chunks) > 1) {
             $detector = new EmojiDetector();
             Log::info('real splitting');
             $posts = [];
@@ -159,18 +234,12 @@ abstract class Social
                 'media' => [],
             ];
 
-            $count = 0;
-            while (count($media) > $this->getMaxMediaCount()) {
+            foreach ($chunks as $count => $chunk) {
                 $posts[$count] = [
                     'text' => $posts[$count]['text'] ?? '',
-                    'media' => array_splice($media, 0, $this->getMaxMediaCount()),
+                    'media' => $chunk,
                 ];
-                $count++;
             }
-            $posts[$count] = [
-                'text' => $posts[$count]['text'] ?? '',
-                'media' => $media,
-            ];
 
             foreach ($posts as &$post) {
                 $post['text'] = $post['text'] ?? '';
